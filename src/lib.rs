@@ -205,6 +205,12 @@ pub fn append_verdict(path: &Path, event: &VerdictEvent) -> Result<Recorded> {
                     path.display()
                 );
             }
+            if known.order_id != event.order_id || known.slice_id != event.slice_id {
+                bail!(
+                    "this review of request {request:?} is already recorded for another order or slice in {}",
+                    path.display()
+                );
+            }
             recorded = true;
         }
         if recorded {

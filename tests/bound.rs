@@ -145,6 +145,25 @@ fn one_review_is_recorded_once() {
 }
 
 #[test]
+fn a_request_stays_with_its_order_and_slice() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    let mut first = bound("o-1", "LAND", 1);
+    first.slice_id = Some("sl-1".into());
+    append_verdict(&path, &first).unwrap();
+
+    let mut other_order = first.clone();
+    other_order.order_id = "o-2".into();
+    let mut other_slice = first.clone();
+    other_slice.slice_id = Some("sl-2".into());
+    for again in [other_order, other_slice] {
+        let refused = append_verdict(&path, &again).unwrap_err().to_string();
+        assert!(refused.contains("another order or slice"), "{refused}");
+    }
+    assert_eq!(load_verdicts(&path).unwrap().len(), 1);
+}
+
+#[test]
 fn verdicts_without_a_request_append_as_before() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("events.jsonl");

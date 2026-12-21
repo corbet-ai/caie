@@ -57,8 +57,9 @@ refused, and any broken line that ends in a newline, is an error.
 
 A verdict with a `request_id` is recorded once: the same request, session,
 `base`, `tip` and verdict again writes nothing (`ts` is not compared), and the
-other verdict for them is refused. Another session on the same request is a
-second review and is kept. Verdicts without `request_id` are all appended.
+other verdict for them is refused, as is another `order_id` or `slice_id`.
+Another session on the same request is a second review and is kept. Verdicts
+without `request_id` are all appended.
 
 A recorded outcome (`record_outcome`) is the report plus `"event": "outcome"`
 and `ts`; a line without `event` is a verdict. There is one outcome per
