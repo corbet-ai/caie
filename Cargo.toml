@@ -7,9 +7,19 @@ repository = "https://git.corbet.ch/corbet-ai/caie.git"
 description = "Events: reviewer verdicts and attempt outcomes"
 publish = false
 
+[features]
+# The command line of the `caie` program. Library users set `default-features = false`.
+default = ["cli"]
+cli = ["dep:clap"]
+
+[[bin]]
+name = "caie"
+path = "src/main.rs"
+required-features = ["cli"]
+
 [dependencies]
 anyhow = "1.0.105"
-clap = { version = "4.6.10", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive"], optional = true }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 

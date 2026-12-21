@@ -83,12 +83,14 @@ Exit status: 0 done, 1 refused or failed, 2 wrong arguments.
 ## Where it runs
 
 As the `caie` program, or inside a process that depends on the `caie` crate.
-State stays in the caller's `events.jsonl` file; `caie` holds none of its own.
+The command line is the `cli` feature, on by default so that the program builds;
+a library user depends on the crate with `default-features = false` and compiles
+no command-line parser. State stays in the caller's `events.jsonl` file; `caie` holds none of its own.
 
 ## What it adopts
 
 Moved from `corbet-ai/cai` letter `e`, using `serde_json` JSON-lines formatting,
-the file locks of the Rust standard library, `clap` for the command line and
+the file locks of the Rust standard library, `clap` for the command line (feature `cli`) and
 `jsonschema` to check the examples in the tests.
 
 ## Fixtures

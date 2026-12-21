@@ -1,4 +1,5 @@
 //! The `caie` program, end to end.
+#![cfg(feature = "cli")]
 
 use std::io::Write;
 use std::path::Path;
