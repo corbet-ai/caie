@@ -1,0 +1,196 @@
+//! `caie`: write and read an events journal.
+
+use std::io::{Read, Write, stdin, stdout};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result};
+use caie::{
+    Event, OutcomeEvent, Recorded, VerdictEvent, append_verdict, load_events, record_outcome,
+};
+use clap::{Parser, Subcommand};
+use serde_json::Value;
+
+/// Reviewer verdicts and attempt outcomes of one events journal.
+#[derive(Parser)]
+#[command(name = "caie", version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Append a reviewer verdict on an order
+    Verdict {
+        order_id: String,
+        /// LAND or FIX
+        verdict: String,
+        /// Reviewer
+        #[arg(long)]
+        by: String,
+        #[arg(long, value_name = "FILE")]
+        events: PathBuf,
+        /// Full id of the commit the reviewed change starts from
+        #[arg(long, requires = "tip")]
+        base: Option<String>,
+        /// Full id of the reviewed commit
+        #[arg(long, requires = "base")]
+        tip: Option<String>,
+        /// Maker of the model that reviewed
+        #[arg(long)]
+        maker: Option<String>,
+        /// Session that reviewed
+        #[arg(long)]
+        session_id: Option<String>,
+        /// Request of the attempt reviewed
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// Record the factory's final outcome of an attempt from its JSON report
+    Outcome {
+        #[arg(long, value_name = "FILE")]
+        events: PathBuf,
+        /// The report; standard input when absent or "-"
+        #[arg(long, value_name = "FILE")]
+        from: Option<PathBuf>,
+    },
+    /// List the events of a journal
+    List {
+        #[arg(long, value_name = "FILE")]
+        events: PathBuf,
+        /// A JSON array; each verdict also says whether it is bound
+        #[arg(long)]
+        json: bool,
+        /// Only verdicts bound to a commit
+        #[arg(long)]
+        bound: bool,
+    },
+}
+
+fn main() -> Result<()> {
+    let out = &mut stdout().lock();
+    match Cli::parse().command {
+        Command::Verdict {
+            order_id,
+            verdict,
+            by,
+            events,
+            base,
+            tip,
+            maker,
+            session_id,
+            request_id,
+        } => {
+            let event = VerdictEvent {
+                base,
+                tip,
+                maker,
+                session_id,
+                request_id,
+                ..VerdictEvent::new(&order_id, &verdict, &by, now()?)?
+            };
+            append_verdict(&events, &event)?;
+            writeln!(
+                out,
+                "verdict {verdict} for order {order_id} by {by} ({})",
+                commits(&event)
+            )?;
+        }
+        Command::Outcome { events, from } => {
+            let report = OutcomeEvent::from_report(&read_report(from.as_deref())?)?;
+            let done = match record_outcome(&events, &report, now()?)? {
+                Recorded::Appended => "recorded",
+                Recorded::AlreadyRecorded => "already recorded",
+            };
+            writeln!(out, "outcome of request {} {done}", report.request_id)?;
+        }
+        Command::List {
+            events,
+            json,
+            bound,
+        } => {
+            let mut listed = load_events(&events)?;
+            if bound {
+                listed.retain(|event| matches!(event, Event::Verdict(v) if v.is_bound()));
+            }
+            if json {
+                let rows = listed.iter().map(row).collect::<Result<Vec<_>>>()?;
+                writeln!(out, "{}", Value::Array(rows))?;
+            } else {
+                for event in &listed {
+                    writeln!(out, "{}", line(event))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn now() -> Result<u64> {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("the clock is before 1970")?;
+    Ok(since.as_secs())
+}
+
+fn read_report(from: Option<&Path>) -> Result<String> {
+    match from {
+        Some(path) if path != Path::new("-") => {
+            std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))
+        }
+        _ => {
+            let mut text = String::new();
+            stdin()
+                .read_to_string(&mut text)
+                .context("cannot read standard input")?;
+            Ok(text)
+        }
+    }
+}
+
+fn commits(verdict: &VerdictEvent) -> String {
+    match (&verdict.base, &verdict.tip) {
+        (Some(base), Some(tip)) => format!("{base}..{tip}"),
+        _ => "not bound to a commit".to_owned(),
+    }
+}
+
+fn row(event: &Event) -> Result<Value> {
+    Ok(match event {
+        Event::Verdict(verdict) => {
+            let mut row = serde_json::to_value(verdict)?;
+            row["bound"] = verdict.is_bound().into();
+            row
+        }
+        Event::Outcome(outcome) => serde_json::to_value(outcome)?,
+    })
+}
+
+/// One tab-separated line per event; control characters in a value cannot break it.
+fn line(event: &Event) -> String {
+    let cells = match event {
+        Event::Verdict(v) => vec![
+            "verdict".to_owned(),
+            v.ts.to_string(),
+            v.order_id.clone(),
+            v.verdict.clone(),
+            v.by.clone(),
+            commits(v),
+        ],
+        Event::Outcome(o) => vec![
+            "outcome".to_owned(),
+            o.ts.map(|ts| ts.to_string()).unwrap_or_default(),
+            o.request_id.clone(),
+            match (&o.landed_commit, &o.not_landed_reason) {
+                (Some(commit), _) => format!("landed {commit}"),
+                (None, reason) => format!("never landed: {}", reason.as_deref().unwrap_or("")),
+            },
+        ],
+    };
+    cells
+        .iter()
+        .map(|cell| cell.replace(char::is_control, " "))
+        .collect::<Vec<_>>()
+        .join("\t")
+}

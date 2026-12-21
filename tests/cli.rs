@@ -1,0 +1,155 @@
+//! The `caie` program, end to end.
+
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+use serde_json::Value;
+
+const BASE: &str = "1111111111111111111111111111111111111111";
+const TIP: &str = "2222222222222222222222222222222222222222";
+
+fn caie(dir: &Path, args: &[&str], stdin: &str) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_caie"))
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A command that reads no input may be gone already.
+    let _ = child.stdin.take().unwrap().write_all(stdin.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+fn ok(dir: &Path, args: &[&str], stdin: &str) -> String {
+    let output = caie(dir, args, stdin);
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn listed(dir: &Path, extra: &[&str]) -> Vec<Value> {
+    let mut args = vec!["list", "--events", "events.jsonl", "--json"];
+    args.extend(extra);
+    serde_json::from_str(&ok(dir, &args, "")).unwrap()
+}
+
+#[test]
+fn verdicts_are_written_and_listed_as_bound_or_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let said = ok(
+        dir.path(),
+        &[
+            "verdict",
+            "o-1",
+            "LAND",
+            "--by",
+            "rev-a",
+            "--events",
+            "events.jsonl",
+        ],
+        "",
+    );
+    assert!(said.contains("not bound"), "{said}");
+    ok(
+        dir.path(),
+        &[
+            "verdict",
+            "o-2",
+            "FIX",
+            "--by",
+            "rev-b",
+            "--events",
+            "events.jsonl",
+            "--base",
+            BASE,
+            "--tip",
+            TIP,
+            "--maker",
+            "maker-b",
+            "--session-id",
+            "s-1",
+            "--request-id",
+            "req-2",
+        ],
+        "",
+    );
+
+    let rows = listed(dir.path(), &[]);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["order_id"], "o-1");
+    assert_eq!(rows[0]["bound"], false);
+    assert_eq!(rows[1]["bound"], true);
+    assert_eq!(rows[1]["tip"], TIP);
+    assert_eq!(rows[1]["session_id"], "s-1");
+    let bound = listed(dir.path(), &["--bound"]);
+    assert_eq!(bound.len(), 1);
+    assert_eq!(bound[0]["order_id"], "o-2");
+
+    let table = ok(dir.path(), &["list", "--events", "events.jsonl"], "");
+    assert!(
+        table
+            .lines()
+            .next()
+            .unwrap()
+            .ends_with("not bound to a commit")
+    );
+    assert!(table.contains(&format!("{BASE}..{TIP}")), "{table}");
+}
+
+#[test]
+fn outcomes_come_from_a_report() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = r#"{"version":1,"request_id":"req-1","not_landed_reason":"red\tcheck\nsee log"}"#;
+    let args = ["outcome", "--events", "events.jsonl"];
+    assert!(ok(dir.path(), &args, report).contains("req-1 recorded"));
+
+    std::fs::write(dir.path().join("report.json"), report).unwrap();
+    let said = ok(
+        dir.path(),
+        &[
+            "outcome",
+            "--events",
+            "events.jsonl",
+            "--from",
+            "report.json",
+        ],
+        "",
+    );
+    assert!(said.contains("already recorded"), "{said}");
+
+    let rows = listed(dir.path(), &[]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["event"], "outcome");
+    assert!(listed(dir.path(), &["--bound"]).is_empty());
+    let table = ok(dir.path(), &["list", "--events", "events.jsonl"], "");
+    assert_eq!(table.lines().count(), 1, "{table}");
+    assert!(table.contains("never landed: red check see log"), "{table}");
+}
+
+#[test]
+fn refusals_write_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let verdict = [
+        "verdict",
+        "o-1",
+        "LAND",
+        "--by",
+        "r",
+        "--events",
+        "events.jsonl",
+    ];
+    let mut half = verdict.to_vec();
+    half.extend(["--tip", TIP]);
+    assert_eq!(caie(dir.path(), &half, "").status.code(), Some(2));
+
+    let mut unknown = verdict;
+    unknown[2] = "MAYBE";
+    assert_eq!(caie(dir.path(), &unknown, "").status.code(), Some(1));
+
+    let args = ["outcome", "--events", "events.jsonl"];
+    let output = caie(dir.path(), &args, r#"{"version":2,"request_id":"req-1"}"#);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(!dir.path().join("events.jsonl").exists());
+}

@@ -44,15 +44,28 @@ and `ts`; a line without `event` is a verdict. There is one outcome per
 `request_id`: the same report again writes nothing, a different one is refused.
 `load_verdicts`, `load_outcomes` and `load_events` read one kind or both.
 
+## Command
+
+    caie verdict <order-id> LAND|FIX --by <reviewer> --events FILE
+                 [--base ID --tip ID] [--maker M] [--session-id S] [--request-id R]
+    caie outcome --events FILE [--from REPORT]
+    caie list --events FILE [--json] [--bound]
+
+`outcome` reads the factory's report from a file or standard input. `list`
+prints one tab-separated line per event, or with `--json` an array in which each
+verdict also carries `bound`; `--bound` lists only verdicts bound to a commit.
+Exit status: 0 done, 1 refused or failed, 2 wrong arguments.
+
 ## Where it runs
 
-Inside the `cai` process that depends on the `caie` crate. State stays in the
-caller's `events.jsonl` file; this crate holds none of its own.
+As the `caie` program, or inside a process that depends on the `caie` crate.
+State stays in the caller's `events.jsonl` file; `caie` holds none of its own.
 
 ## What it adopts
 
-Moved from `corbet-ai/cai` letter `e`, using `serde_json` JSON-lines formatting
-and the file locks of the Rust standard library.
+Moved from `corbet-ai/cai` letter `e`, using `serde_json` JSON-lines formatting,
+the file locks of the Rust standard library, `clap` for the command line and
+`jsonschema` to check the examples in the tests.
 
 ## Fixtures
 
