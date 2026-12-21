@@ -103,6 +103,19 @@ impl OutcomeEvent {
             (None, Some(reason)) if !reason.trim().is_empty() => {}
             _ => bail!("an outcome has either a landed_commit or a not_landed_reason"),
         }
+        // A report is final: one that contradicts itself must not take the request's place.
+        if self.landed_commit.is_some() {
+            if self
+                .review
+                .as_ref()
+                .is_some_and(|review| review.verdict == "FIX")
+            {
+                bail!("a landed_commit contradicts the review verdict FIX");
+            }
+            if self.check == Some(Check::Red) {
+                bail!("a landed_commit contradicts the red check");
+            }
+        }
         Ok(())
     }
 }

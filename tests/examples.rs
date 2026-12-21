@@ -81,10 +81,20 @@ fn recording_the_example_report_gives_the_example_line() {
 }
 
 #[test]
-fn invalid_outcome_fails_schema_and_reader() {
-    let dir = tempfile::tempdir().unwrap();
-    let text = file("examples/outcome-event.invalid.json");
-    let example: Value = serde_json::from_str(&text).unwrap();
-    assert!(!schema("outcome-event.schema.json").is_valid(&example));
-    assert!(load_outcomes(&journal(dir.path(), &text)).is_err());
+fn invalid_outcomes_fail_schema_and_reader() {
+    let schema = schema("outcome-event.schema.json");
+    for name in [
+        "examples/outcome-event.invalid.json",
+        "examples/outcome-event.landed-fix.invalid.json",
+        "examples/outcome-event.landed-red.invalid.json",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let text = file(name);
+        let example: Value = serde_json::from_str(&text).unwrap();
+        assert!(!schema.is_valid(&example), "{name}");
+        assert!(
+            load_outcomes(&journal(dir.path(), &text)).is_err(),
+            "{name}"
+        );
+    }
 }

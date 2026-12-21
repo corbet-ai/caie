@@ -121,3 +121,36 @@ fn an_unknown_event_kind_is_refused() {
         "{refused}"
     );
 }
+
+#[test]
+fn a_landing_against_its_own_review_or_check_is_refused_and_takes_no_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    let landed = r#""landed_commit":"3333333333333333333333333333333333333333""#;
+    let review = |verdict: &str| {
+        format!(
+            r#""review":{{"verdict":"{verdict}","base":"1111111111111111111111111111111111111111","tip":"2222222222222222222222222222222222222222"}}"#
+        )
+    };
+    let with = |parts: &[&str]| {
+        format!(
+            r#"{{"version":1,"request_id":"req-1",{}}}"#,
+            parts.join(",")
+        )
+    };
+    for text in [
+        with(&[landed, &review("FIX")]),
+        with(&[landed, r#""check":"red""#]),
+    ] {
+        let refused = OutcomeEvent::from_report(&text).unwrap_err().to_string();
+        assert!(refused.contains("contradicts"), "{refused}");
+    }
+    // What did not land may still have had a LAND or a green check.
+    let not_landed = with(&[
+        r#""not_landed_reason":"main moved""#,
+        &review("LAND"),
+        r#""check":"green""#,
+    ]);
+    record_outcome(&path, &report(&not_landed), 1).unwrap();
+    assert_eq!(load_outcomes(&path).unwrap().len(), 1);
+}

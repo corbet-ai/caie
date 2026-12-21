@@ -30,7 +30,8 @@ never derives one (a `LAND` verdict is not a landing). A report is JSON with
 `version` (`1`), `request_id`, either `landed_commit` or `not_landed_reason`,
 and, where the attempt got that far, `review` (`verdict`, `base`, `tip`) and
 `check` (`green` or `red`). Unknown fields are kept; an unknown version is
-refused. The shape is `schemas/outcome-event.schema.json`.
+refused, and so is a `landed_commit` beside a `FIX` review or a red check. The
+shape is `schemas/outcome-event.schema.json`.
 
 ## Output
 

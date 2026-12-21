@@ -16,6 +16,23 @@
       "required": ["not_landed_reason"]
     }
   ],
+  "if": {
+    "required": ["landed_commit"]
+  },
+  "then": {
+    "properties": {
+      "review": {
+        "properties": {
+          "verdict": {
+            "const": "LAND"
+          }
+        }
+      },
+      "check": {
+        "const": "green"
+      }
+    }
+  },
   "properties": {
     "version": {
       "const": 1
