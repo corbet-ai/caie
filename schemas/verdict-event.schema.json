@@ -2,20 +2,20 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://corbet.ch/schemas/cai/verdict-event.schema.json",
   "title": "caie VerdictEvent (events.jsonl line)",
-  "description": "A verdict is bound when it has base, tip, maker, session_id and request_id, and base differs from tip. A new line has all five or none. An older line with only some of them stays readable, as unbound. Unknown fields are kept.",
+  "description": "A verdict of a job names order_id, slice_id and request_id (the attempt reviewed); one outside a job names no order. It is bound when it has base, tip, maker, session_id and request_id, and base differs from tip; a new line with any of the first four has all five. These are the rules of writing: older lines stay readable. Unknown fields are kept.",
   "type": "object",
   "required": [
-    "order_id",
     "verdict",
     "ts"
   ],
   "additionalProperties": true,
   "dependentRequired": {
+    "order_id": ["slice_id", "request_id"],
+    "slice_id": ["order_id"],
     "base": ["tip", "maker", "session_id", "request_id"],
     "tip": ["base", "maker", "session_id", "request_id"],
     "maker": ["base", "tip", "session_id", "request_id"],
-    "session_id": ["base", "tip", "maker", "request_id"],
-    "request_id": ["base", "tip", "maker", "session_id"]
+    "session_id": ["base", "tip", "maker", "request_id"]
   },
   "properties": {
     "order_id": {

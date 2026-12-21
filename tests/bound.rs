@@ -7,12 +7,14 @@ const TIP: &str = "2222222222222222222222222222222222222222";
 
 fn bound(order: &str, verdict: &str, ts: u64) -> VerdictEvent {
     VerdictEvent {
+        order_id: Some(order.into()),
+        slice_id: Some(format!("{order}-s1")),
         base: Some(BASE.into()),
         tip: Some(TIP.into()),
         maker: Some("maker-b".into()),
         session_id: Some("session-7".into()),
         request_id: Some("req-1".into()),
-        ..VerdictEvent::new(order, verdict, "rev-a", ts).unwrap()
+        ..VerdictEvent::new(verdict, "rev-a", ts).unwrap()
     }
 }
 
@@ -153,7 +155,7 @@ fn a_request_stays_with_its_order_and_slice() {
     append_verdict(&path, &first).unwrap();
 
     let mut other_order = first.clone();
-    other_order.order_id = "o-2".into();
+    other_order.order_id = Some("o-2".into());
     let mut other_slice = first.clone();
     other_slice.slice_id = Some("sl-2".into());
     for again in [other_order, other_slice] {
@@ -167,7 +169,7 @@ fn a_request_stays_with_its_order_and_slice() {
 fn verdicts_without_a_request_append_as_before() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("events.jsonl");
-    let event = VerdictEvent::new("o-1", "LAND", "rev-a", 1).unwrap();
+    let event = VerdictEvent::new("LAND", "rev-a", 1).unwrap();
     append_verdict(&path, &event).unwrap();
     append_verdict(&path, &event).unwrap();
     assert_eq!(load_verdicts(&path).unwrap().len(), 2);
@@ -187,4 +189,38 @@ fn writers_racing_on_one_review_record_it_once() {
         writer.join().unwrap();
     }
     assert_eq!(load_verdicts(&path).unwrap().len(), 1);
+}
+
+#[test]
+fn a_job_verdict_names_order_slice_and_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    let ids_only = VerdictEvent {
+        order_id: Some("o-1".into()),
+        slice_id: Some("sl-1".into()),
+        request_id: Some("req-1".into()),
+        ..VerdictEvent::new("LAND", "rev-a", 1).unwrap()
+    };
+    let with = |of: &VerdictEvent, change: fn(&mut VerdictEvent)| {
+        let mut event = of.clone();
+        change(&mut event);
+        event
+    };
+    // A review without slice or request would be missing from the count of its slice.
+    for refused in [
+        with(&ids_only, |e| e.slice_id = None),
+        with(&ids_only, |e| e.request_id = None),
+        with(&bound("o-1", "LAND", 1), |e| e.slice_id = None),
+        with(&ids_only, |e| e.order_id = None),
+        with(&ids_only, |e| e.slice_id = Some(" ".into())),
+    ] {
+        assert!(append_verdict(&path, &refused).is_err(), "{refused:?}");
+    }
+    assert!(!path.exists());
+
+    let outside = VerdictEvent::new("FIX", "rev-a", 2).unwrap();
+    append_verdict(&path, &outside).unwrap();
+    append_verdict(&path, &ids_only).unwrap();
+    assert!(!ids_only.is_bound() && !outside.is_bound());
+    assert_eq!(load_verdicts(&path).unwrap(), [outside, ids_only]);
 }

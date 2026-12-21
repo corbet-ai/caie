@@ -29,6 +29,7 @@ fn valid_verdicts_pass_schema_and_reader_unchanged() {
     for (name, bound) in [
         ("examples/verdict-event.valid.json", true),
         ("examples/verdict-event.unbound.valid.json", false),
+        ("examples/verdict-event.outside-job.valid.json", false),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let text = file(name);
@@ -50,6 +51,16 @@ fn a_half_bound_verdict_is_refused_when_new_and_unbound_when_old() {
     assert!(append_verdict(&dir.path().join("new.jsonl"), &new).is_err());
     let old = load_verdicts(&journal(dir.path(), &text)).unwrap();
     assert!(!old[0].is_bound());
+}
+
+#[test]
+fn a_job_verdict_without_its_slice_fails_schema_and_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = file("examples/verdict-event.no-slice.invalid.json");
+    let example: Value = serde_json::from_str(&text).unwrap();
+    assert!(!schema("verdict-event.schema.json").is_valid(&example));
+    let new: VerdictEvent = serde_json::from_str(&text).unwrap();
+    assert!(append_verdict(&dir.path().join("new.jsonl"), &new).is_err());
 }
 
 #[test]

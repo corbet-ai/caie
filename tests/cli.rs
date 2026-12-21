@@ -49,6 +49,10 @@ fn verdicts_are_written_and_listed_as_bound_or_not() {
             "rev-a",
             "--events",
             "events.jsonl",
+            "--slice-id",
+            "sl-1",
+            "--request-id",
+            "req-1",
         ],
         "",
     );
@@ -103,6 +107,21 @@ fn verdicts_are_written_and_listed_as_bound_or_not() {
 }
 
 #[test]
+fn a_review_outside_a_job_names_no_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = ["LAND", "--by", "rev-a", "--events", "events.jsonl"];
+    let said = ok(dir.path(), &[&["verdict"][..], &args].concat(), "");
+    assert!(said.starts_with("verdict LAND by rev-a"), "{said}");
+    let rows = listed(dir.path(), &[]);
+    assert!(rows[0].get("order_id").is_none(), "{rows:?}");
+
+    let named = caie(dir.path(), &[&["verdict", "o-1"][..], &args].concat(), "");
+    assert_eq!(named.status.code(), Some(1), "{named:?}");
+    let said = String::from_utf8_lossy(&named.stderr);
+    assert!(said.contains("slice_id and request_id"), "{said}");
+}
+
+#[test]
 fn outcomes_come_from_a_report() {
     let dir = tempfile::tempdir().unwrap();
     let report = r#"{"version":1,"order_id":"o-1","slice_id":"sl-1","request_id":"req-1","not_landed_reason":"red\tcheck\nsee log"}"#;
@@ -135,15 +154,7 @@ fn outcomes_come_from_a_report() {
 #[test]
 fn refusals_write_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let verdict = [
-        "verdict",
-        "o-1",
-        "LAND",
-        "--by",
-        "r",
-        "--events",
-        "events.jsonl",
-    ];
+    let verdict = ["verdict", "LAND", "--by", "r", "--events", "events.jsonl"];
     let mut half = verdict.to_vec();
     half.extend(["--base", BASE, "--tip", TIP]);
     let output = caie(dir.path(), &half, "");
@@ -155,7 +166,7 @@ fn refusals_write_nothing() {
     );
 
     let mut unknown = verdict;
-    unknown[2] = "MAYBE";
+    unknown[1] = "MAYBE";
     assert_eq!(caie(dir.path(), &unknown, "").status.code(), Some(1));
 
     let args = ["outcome", "--events", "events.jsonl"];
@@ -183,7 +194,6 @@ fn an_unfinished_line_is_named_on_standard_error() {
 
     let verdict = [
         "verdict",
-        "o-1",
         "LAND",
         "--by",
         "rev-a",
@@ -212,7 +222,7 @@ fn a_failed_write_leaves_the_journal_as_it_was() {
     let output = Command::new("bash")
         .args(["-c", r#"trap "" XFSZ; ulimit -f 1; exec "$0" "$@""#])
         .arg(env!("CARGO_BIN_EXE_caie"))
-        .args(["verdict", "o-1", "LAND", "--by", &"r".repeat(200)])
+        .args(["verdict", "LAND", "--by", &"r".repeat(200)])
         .args(["--events", "events.jsonl"])
         .current_dir(dir.path())
         .output()

@@ -21,15 +21,19 @@ mod outcome;
 
 pub use outcome::{Check, OUTCOME_VERSION, OutcomeEvent, Review};
 
-/// A reviewer verdict on one order: `LAND` (accepted) or `FIX` (needs another round).
+/// A reviewer verdict: `LAND` (accepted) or `FIX` (needs another round).
+///
+/// A verdict of a job names `order_id`, `slice_id` and `request_id` (the attempt reviewed); a
+/// review outside a job names no order.
 ///
 /// A verdict is *bound* when it has all of `base`, `tip`, `maker`, `session_id` and
-/// `request_id`, and `base` differs from `tip`. A new verdict carries all five or none; an
-/// older line with only some of them stays readable and is not bound.
+/// `request_id`, and `base` differs from `tip`. A new verdict with any of the first four
+/// carries all five; an older line with only some of them stays readable and is not bound.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerdictEvent {
-    /// What was asked for.
-    pub order_id: String,
+    /// What was asked for; absent for a review outside a job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_id: Option<String>,
     /// The piece of the order that lands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slice_id: Option<String>,
@@ -58,10 +62,11 @@ pub struct VerdictEvent {
 }
 
 impl VerdictEvent {
-    /// A verdict that is not bound to a commit; set the other fields to bind it.
-    pub fn new(order_id: &str, verdict: &str, by: &str, ts: u64) -> Result<Self> {
+    /// A review outside a job, stamped `ts`. A job's verdict sets `order_id`, `slice_id` and
+    /// `request_id` on it.
+    pub fn new(verdict: &str, by: &str, ts: u64) -> Result<Self> {
         let event = Self {
-            order_id: order_id.to_owned(),
+            order_id: None,
             slice_id: None,
             verdict: verdict.to_owned(),
             by: by.to_owned(),
@@ -93,28 +98,41 @@ impl VerdictEvent {
     /// The rules a new verdict meets before it is written.
     pub fn validate(&self) -> Result<()> {
         self.check_readable()?;
+        match (&self.order_id, &self.slice_id, &self.request_id) {
+            (Some(_), Some(_), Some(_)) | (None, None, _) => {}
+            (Some(_), _, _) => bail!(
+                "a verdict with an order_id needs slice_id and request_id: rounds are counted \
+                 per slice"
+            ),
+            (None, Some(_), _) => bail!("a slice_id comes with its order_id"),
+        }
         if self.slice_id.as_ref().is_some_and(|v| v.trim().is_empty()) {
             bail!("verdict slice_id must not be empty");
+        }
+        if let Some(request) = &self.request_id {
+            check_request_id(request)?;
         }
         let binding = [
             ("base", &self.base),
             ("tip", &self.tip),
             ("maker", &self.maker),
             ("session_id", &self.session_id),
-            ("request_id", &self.request_id),
         ];
-        let missing: Vec<&str> = binding
+        if binding.iter().all(|(_, value)| value.is_none()) {
+            return Ok(());
+        }
+        let mut missing: Vec<&str> = binding
             .iter()
             .filter(|(_, value)| value.is_none())
             .map(|(field, _)| *field)
             .collect();
-        if missing.len() == binding.len() {
-            return Ok(());
+        if self.request_id.is_none() {
+            missing.push("request_id");
         }
         if !missing.is_empty() {
             bail!(
-                "half-bound verdict: a new one has base, tip, maker, session_id and request_id, \
-                 or none of them; missing {}",
+                "half-bound verdict: base, tip, maker and session_id come together and with \
+                 request_id; missing {}",
                 missing.join(", ")
             );
         }
@@ -122,7 +140,6 @@ impl VerdictEvent {
             let value = value.as_deref().unwrap_or_default();
             match field {
                 "base" | "tip" => check_commit_id(field, value)?,
-                "request_id" => check_request_id(value)?,
                 _ if value.trim().is_empty() => bail!("verdict {field} must not be empty"),
                 _ => {}
             }
@@ -135,7 +152,7 @@ impl VerdictEvent {
 
     /// The rules every line meets, however old.
     fn check_readable(&self) -> Result<()> {
-        if self.order_id.trim().is_empty() {
+        if self.order_id.as_ref().is_some_and(|v| v.trim().is_empty()) {
             bail!("verdict order id must not be empty");
         }
         if let Some(version) = self.extra.get("version")
@@ -296,10 +313,12 @@ fn contradiction(events: &[Event], outcome: &OutcomeEvent) -> Option<String> {
         })
         .filter(|v| v.is_bound() && v.request_id.as_deref() == Some(&outcome.request_id))
         .max_by_key(|v| v.ts)?;
-    if verdict.order_id != outcome.order_id {
+    if let Some(order) = &verdict.order_id
+        && *order != outcome.order_id
+    {
         return Some(format!(
-            "it names order {:?}, the recorded verdict {:?}",
-            outcome.order_id, verdict.order_id
+            "it names order {:?}, the recorded verdict {order:?}",
+            outcome.order_id
         ));
     }
     if let Some(slice) = &verdict.slice_id
@@ -573,20 +592,12 @@ mod tests {
     fn append_and_load_roundtrip_and_bad_verdict_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("events.jsonl");
-        append_verdict(
-            &path,
-            &VerdictEvent::new("o-1", "LAND", "rev-a", 100).unwrap(),
-        )
-        .unwrap();
-        append_verdict(
-            &path,
-            &VerdictEvent::new("o-1", "FIX", "rev-b", 110).unwrap(),
-        )
-        .unwrap();
+        append_verdict(&path, &VerdictEvent::new("LAND", "rev-a", 100).unwrap()).unwrap();
+        append_verdict(&path, &VerdictEvent::new("FIX", "rev-b", 110).unwrap()).unwrap();
         let rows = load_verdicts(&path).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].verdict, "LAND");
-        assert!(VerdictEvent::new("o-1", "MAYBE", "x", 1).is_err());
+        assert!(VerdictEvent::new("MAYBE", "x", 1).is_err());
         assert!(
             load_verdicts(&dir.path().join("missing.jsonl"))
                 .unwrap()

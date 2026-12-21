@@ -4,7 +4,7 @@ use std::io::{Read, Write, stdin, stdout};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use caie::{
     Event, OutcomeEvent, Recorded, VerdictEvent, append_verdict, load_events, record_outcome,
 };
@@ -21,11 +21,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Append a reviewer verdict on an order
+    /// Append a reviewer verdict: `ORDER_ID VERDICT` in a job, `VERDICT` alone outside one
+    #[command(
+        override_usage = "caie verdict [ORDER_ID] VERDICT --by <BY> --events <FILE> [OPTIONS]"
+    )]
     Verdict {
-        order_id: String,
-        /// LAND or FIX
-        verdict: String,
+        /// The order reviewed, then LAND or FIX; a job also gives --slice-id and --request-id
+        #[arg(required = true, num_args = 1..=2, value_name = "[ORDER_ID] VERDICT")]
+        what: Vec<String>,
         /// Reviewer
         #[arg(long)]
         by: String,
@@ -34,8 +37,8 @@ enum Command {
         slice_id: Option<String>,
         #[arg(long, value_name = "FILE")]
         events: PathBuf,
-        /// Full id of the commit the reviewed change starts from; bound verdicts give all of
-        /// --base, --tip, --maker, --session-id and --request-id
+        /// Full id of the commit the reviewed change starts from; --base, --tip, --maker and
+        /// --session-id come together and with --request-id
         #[arg(long)]
         base: Option<String>,
         /// Full id of the reviewed commit
@@ -76,8 +79,7 @@ fn main() -> Result<()> {
     let out = &mut stdout().lock();
     match Cli::parse().command {
         Command::Verdict {
-            order_id,
-            verdict,
+            what,
             by,
             slice_id,
             events,
@@ -87,22 +89,30 @@ fn main() -> Result<()> {
             session_id,
             request_id,
         } => {
+            let (order_id, verdict) = match what.as_slice() {
+                [verdict] => (None, verdict),
+                [order, verdict] => (Some(order), verdict),
+                _ => bail!("a verdict takes an order and LAND or FIX"),
+            };
             let event = VerdictEvent {
+                order_id: order_id.cloned(),
                 slice_id,
                 base,
                 tip,
                 maker,
                 session_id,
                 request_id,
-                ..VerdictEvent::new(&order_id, &verdict, &by, now()?)?
+                ..VerdictEvent::new(verdict, &by, now()?)?
             };
             let again = match append_verdict(&events, &event)? {
                 Recorded::Appended => "",
                 Recorded::AlreadyRecorded => " already recorded",
             };
+            let order = order_id.map(|id| format!(" for order {id}"));
             writeln!(
                 out,
-                "verdict {verdict} for order {order_id} by {by} ({}){again}",
+                "verdict {verdict}{} by {by} ({}){again}",
+                order.unwrap_or_default(),
                 commits(&event)
             )?;
         }
@@ -182,7 +192,7 @@ fn line(event: &Event) -> String {
         Event::Verdict(v) => vec![
             "verdict".to_owned(),
             v.ts.to_string(),
-            v.order_id.clone(),
+            v.order_id.clone().unwrap_or_else(|| "-".to_owned()),
             v.slice_id.clone().unwrap_or_else(|| "-".to_owned()),
             v.verdict.clone(),
             v.by.clone(),

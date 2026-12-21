@@ -16,7 +16,12 @@ fn journal(dir: &Path, bytes: &[u8]) -> PathBuf {
 }
 
 fn next() -> VerdictEvent {
-    VerdictEvent::new("o-2", "FIX", "rev-a", 2).unwrap()
+    VerdictEvent {
+        order_id: Some("o-2".into()),
+        slice_id: Some("sl-2".into()),
+        request_id: Some("r-2".into()),
+        ..VerdictEvent::new("FIX", "rev-a", 2).unwrap()
+    }
 }
 
 fn outcome() -> OutcomeEvent {
@@ -28,7 +33,7 @@ fn orders(path: &Path) -> Vec<String> {
     load_verdicts(path)
         .unwrap()
         .into_iter()
-        .map(|verdict| verdict.order_id)
+        .filter_map(|verdict| verdict.order_id)
         .collect()
 }
 

@@ -17,45 +17,25 @@ Three ids with three meanings run through every event of a job: `order_id` is
 what was asked for, `slice_id` one piece of it that lands, `request_id` one
 attempt at that piece.
 
-One verdict (`VerdictEvent`), handed in by the caller: order id (`order_id`),
-verdict (`LAND` or `FIX`), reviewer (`by`, optional), timestamp (`ts`) and the
-slice reviewed (`slice_id`, optional). Also
-optional, and only together: the reviewed commits (`base` and `tip`), the
-reviewer's `maker` and `session_id`, and the `request_id` of the attempt. The
-shape is `schemas/verdict-event.schema.json`; `examples/` holds one line of each
-kind.
+One verdict (`VerdictEvent`), handed in by the caller: verdict (`LAND` or
+`FIX`), reviewer (`by`, optional) and timestamp (`ts`). A verdict of a job also
+names `order_id`, `slice_id` and `request_id`, all three: rounds are counted per
+slice. `request_id` is the attempt that was reviewed, not the review job. A
+review outside a job names no order.
 
-A verdict is *bound* when all five are there, `base` and `tip` are different
-full commit ids and `request_id` has no leading or trailing space
-(`VerdictEvent::is_bound`). A new verdict with only some of the five is refused.
-A line already in a journal with only some of them, or with none (every record
-written before them), is read and is not bound. Unknown fields are kept; a
-`version` other than `1` is refused. Whoever decides about a commit asks for
-bound verdicts only (`load_bound_verdicts`) and compares `base` and `tip` with
-the commit in hand.
+Also optional, and only together and with `request_id`: the reviewed commits
+(`base` and `tip`) and the reviewer's `maker` and `session_id`. The shape is
+`schemas/verdict-event.schema.json`; `examples/` holds one line of each kind.
 
-The outcome of an attempt is the factory's report, and nothing else: this crate
-never derives one (a `LAND` verdict is not a landing). A report is JSON with
-`version` (`1`), `order_id`, `slice_id`, `request_id`, either `landed_commit` or
-`not_landed_reason`,
-and, where the attempt got that far, `review` (`verdict`, `base`, `tip`) and
-`check` (`green` or `red`). Unknown fields are kept; an unknown version is
-refused, and so is a `landed_commit` beside a `FIX` review or a red check. The
-shape is `schemas/outcome-event.schema.json`.
-
-## Output
-
-One JSON line per verdict appended to a file and fsynced (`append_verdict`),
-with `by` omitted when empty; all verdicts loaded back (`load_verdicts`).
-Writers take an exclusive lock on `<file>.lock` and readers a shared one, so
-several processes may share one file.
-
-A last line without its newline that is not a whole JSON value was never
-acknowledged: readers ignore it, the next writer moves it to `<journal>.torn`,
-and both warn on standard error. A whole record without its newline is read and
-the next writer completes it. A whole value that is refused, and any broken line
-that ends in a newline, is an error. An append that fails leaves the journal as
-it was. A symlinked journal is locked and written where it points.
+A verdict is *bound* when `base`, `tip`, `maker`, `session_id` and `request_id`
+are all there, `base` and `tip` are different full commit ids and `request_id`
+has no leading or trailing space (`VerdictEvent::is_bound`). A new verdict with
+only some of `base`, `tip`, `maker` and `session_id` is refused. A line already
+in a journal with only some of the five, or with none (every record written
+before them), is read and is not bound. Unknown fields are kept; a `version`
+other than `1` is refused. Whoever decides about a commit asks for bound
+verdicts only (`load_bound_verdicts`) and compares `base` and `tip` with the
+commit in hand.
 
 A verdict with a `request_id` is recorded once: the same request, session,
 `base`, `tip` and verdict again writes nothing (`ts` is not compared), and the
@@ -73,8 +53,8 @@ another order or slice.
 
 ## Command
 
-    caie verdict <order-id> LAND|FIX --by <reviewer> --events FILE
-                 [--slice-id S] [--base ID --tip ID --maker M --session-id S --request-id R]
+    caie verdict [<order-id>] LAND|FIX --by <reviewer> --events FILE
+                 [--slice-id S --request-id R] [--base ID --tip ID --maker M --session-id S]
     caie outcome --events FILE [--from REPORT]
     caie list --events FILE [--json] [--bound]
 

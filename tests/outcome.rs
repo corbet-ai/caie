@@ -17,15 +17,11 @@ fn report(text: &str) -> OutcomeEvent {
 fn a_verdict_is_no_outcome_and_both_share_a_journal() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("events.jsonl");
-    append_verdict(
-        &path,
-        &VerdictEvent::new("o-1", "LAND", "rev-a", 1).unwrap(),
-    )
-    .unwrap();
+    append_verdict(&path, &VerdictEvent::new("LAND", "rev-a", 1).unwrap()).unwrap();
     assert!(load_outcomes(&path).unwrap().is_empty());
 
     record_outcome(&path, &report(REPORT), 2).unwrap();
-    append_verdict(&path, &VerdictEvent::new("o-2", "FIX", "rev-a", 3).unwrap()).unwrap();
+    append_verdict(&path, &VerdictEvent::new("FIX", "rev-a", 3).unwrap()).unwrap();
 
     assert_eq!(load_verdicts(&path).unwrap().len(), 2);
     assert_eq!(load_outcomes(&path).unwrap()[0].ts, Some(2));
@@ -164,12 +160,14 @@ const TIP: &str = "2222222222222222222222222222222222222222";
 
 fn bound(request: &str, verdict: &str, session: &str, ts: u64) -> VerdictEvent {
     VerdictEvent {
+        order_id: Some("o-1".into()),
+        slice_id: Some("sl-1".into()),
         base: Some(BASE.into()),
         tip: Some(TIP.into()),
         maker: Some("maker-b".into()),
         session_id: Some(session.into()),
         request_id: Some(request.into()),
-        ..VerdictEvent::new("o-1", verdict, "rev-a", ts).unwrap()
+        ..VerdictEvent::new(verdict, "rev-a", ts).unwrap()
     }
 }
 
