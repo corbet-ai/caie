@@ -39,7 +39,7 @@ commit in hand.
 
 A verdict with a `request_id` is recorded once: the same request, session,
 `base`, `tip` and verdict again writes nothing (`ts` is not compared), and the
-other verdict for them is refused, as is another `order_id` or `slice_id`.
+other verdict for them is refused, as is another `order_id`, `slice_id` or `maker`.
 Another session on the same request is a second review and is kept. Verdicts
 without `request_id` are all appended.
 

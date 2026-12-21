@@ -224,3 +224,15 @@ fn a_job_verdict_names_order_slice_and_request() {
     assert!(!ids_only.is_bound() && !outside.is_bound());
     assert_eq!(load_verdicts(&path).unwrap(), [outside, ids_only]);
 }
+
+#[test]
+fn a_recorded_review_keeps_its_maker() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    append_verdict(&path, &bound("o-1", "LAND", 1)).unwrap();
+    let mut other = bound("o-1", "LAND", 2);
+    other.maker = Some("maker-c".into());
+    let refused = append_verdict(&path, &other).unwrap_err().to_string();
+    assert!(refused.contains("another maker"), "{refused}");
+    assert_eq!(load_verdicts(&path).unwrap().len(), 1);
+}

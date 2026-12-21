@@ -235,6 +235,12 @@ pub fn append_verdict(path: &Path, event: &VerdictEvent) -> Result<Recorded> {
                     path.display()
                 );
             }
+            if known.maker != event.maker {
+                bail!(
+                    "this review of request {request:?} is already recorded for another maker in {}",
+                    path.display()
+                );
+            }
             recorded = true;
         }
         if recorded {
