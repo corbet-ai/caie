@@ -90,6 +90,7 @@ fn valid_outcomes_pass_schema_and_reader_unchanged() {
     for name in [
         "examples/outcome-event.valid.json",
         "examples/outcome-event.never-landed.valid.json",
+        "examples/outcome-event.disagreement.valid.json",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let text = file(name);

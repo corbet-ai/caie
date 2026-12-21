@@ -54,6 +54,9 @@ pub struct OutcomeEvent {
     pub landed_commit: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_landed_reason: Option<String>,
+    /// A `FIX` stands beside a `LAND` or a landing on this request. Set by the journal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disagreement: bool,
     /// Seconds; set when the report is recorded, unless the report already says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ts: Option<u64>,

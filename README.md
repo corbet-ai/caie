@@ -44,11 +44,20 @@ Another session on the same request is a second review and is kept. Verdicts
 without `request_id` are all appended.
 
 A recorded outcome (`record_outcome`) is the report plus `"event": "outcome"`
-and `ts`; a line without `event` is a verdict. There is one outcome per
-`request_id`: the same report again writes nothing, a different one is refused.
-So is a report that contradicts the latest bound verdict the file holds for that
-request: landed against a `FIX`, another verdict on the same commits, or
-another order or slice.
+and `ts`; a line without `event` is a verdict. The same report again writes
+nothing, and another report of the same `request_id` that did not land is
+refused. A landing is a fact read back from main and is always recorded,
+whatever the verdicts or an earlier report say: a request has landed if any of
+its outcomes says so.
+
+An outcome carries `disagreement: true` when a `FIX` stands beside a `LAND` or a
+landing among the verdicts on its request, the reported one included. The order
+of arrival makes no difference: the line carries the mark if the file shows it
+when written, and `load_events` sets it from verdicts that came later. Where
+outcomes and verdicts are in two files, join the events and call
+`mark_disagreements`. Nothing between two messages refuses a landing; a report
+that contradicts itself is refused.
+
 `load_verdicts`, `load_outcomes` and `load_events` read one kind or both.
 
 ## Command

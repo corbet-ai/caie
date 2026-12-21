@@ -45,6 +45,10 @@
     "request_id": {
       "$ref": "#/$defs/request_id"
     },
+    "disagreement": {
+      "description": "Set by the journal: a FIX stands beside a LAND or a landing on this request.",
+      "type": "boolean"
+    },
     "order_id": {
       "type": "string",
       "minLength": 1

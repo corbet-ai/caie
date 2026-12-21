@@ -198,17 +198,25 @@ fn line(event: &Event) -> String {
             v.by.clone(),
             commits(v),
         ],
-        Event::Outcome(o) => vec![
-            "outcome".to_owned(),
-            o.ts.map(|ts| ts.to_string()).unwrap_or_default(),
-            o.order_id.clone(),
-            o.slice_id.clone(),
-            o.request_id.clone(),
-            match (&o.landed_commit, &o.not_landed_reason) {
-                (Some(commit), _) => format!("landed {commit}"),
-                (None, reason) => format!("never landed: {}", reason.as_deref().unwrap_or("")),
-            },
-        ],
+        Event::Outcome(o) => {
+            let mut cells = vec![
+                "outcome".to_owned(),
+                o.ts.map(|ts| ts.to_string()).unwrap_or_default(),
+                o.order_id.clone(),
+                o.slice_id.clone(),
+                o.request_id.clone(),
+                match (&o.landed_commit, &o.not_landed_reason) {
+                    (Some(commit), _) => format!("landed {commit}"),
+                    (None, reason) => {
+                        format!("never landed: {}", reason.as_deref().unwrap_or(""))
+                    }
+                },
+            ];
+            if o.disagreement {
+                cells.push("verdicts disagree".to_owned());
+            }
+            cells
+        }
     };
     cells
         .iter()

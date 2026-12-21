@@ -152,6 +152,31 @@ fn outcomes_come_from_a_report() {
 }
 
 #[test]
+fn a_disagreement_is_shown_and_another_slice_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let ids = ["--slice-id", "sl-1", "--request-id", "req-1"];
+    let verdict = [
+        "verdict",
+        "o-1",
+        "FIX",
+        "--by",
+        "r",
+        "--events",
+        "events.jsonl",
+    ];
+    ok(dir.path(), &[&verdict[..], &ids].concat(), "");
+    let report = r#"{"version":1,"order_id":"o-1","slice_id":"sl-9","request_id":"req-1","landed_commit":"3333333333333333333333333333333333333333"}"#;
+    let output = caie(dir.path(), &["outcome", "--events", "events.jsonl"], report);
+    assert!(output.status.success(), "{output:?}");
+    let warning = String::from_utf8_lossy(&output.stderr);
+    assert!(warning.contains("another order or slice"), "{warning}");
+
+    assert_eq!(listed(dir.path(), &[])[1]["disagreement"], true);
+    let table = ok(dir.path(), &["list", "--events", "events.jsonl"], "");
+    assert!(table.trim_end().ends_with("verdicts disagree"), "{table}");
+}
+
+#[test]
 fn refusals_write_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let verdict = ["verdict", "LAND", "--by", "r", "--events", "events.jsonl"];

@@ -4,7 +4,7 @@ use std::thread;
 
 use caie::{
     Event, OutcomeEvent, Recorded, VerdictEvent, append_verdict, load_events, load_outcomes,
-    load_verdicts, record_outcome,
+    load_verdicts, mark_disagreements, record_outcome,
 };
 
 const REPORT: &str = r#"{"version":1,"order_id":"o-1","slice_id":"sl-1","request_id":"req-1","not_landed_reason":"red check"}"#;
@@ -44,7 +44,7 @@ fn one_outcome_per_request() {
     );
 
     let other = report(
-        r#"{"version":1,"order_id":"o-1","slice_id":"sl-1","request_id":"req-1","landed_commit":"3333333333333333333333333333333333333333"}"#,
+        r#"{"version":1,"order_id":"o-1","slice_id":"sl-1","request_id":"req-1","not_landed_reason":"abandoned"}"#,
     );
     let refused = record_outcome(&path, &other, 30).unwrap_err().to_string();
     assert!(refused.contains("req-1"), "{refused}");
@@ -180,31 +180,102 @@ fn reviewed(end: &str, verdict: &str) -> OutcomeEvent {
 const LANDED: &str = r#""landed_commit":"3333333333333333333333333333333333333333""#;
 const NOT_LANDED: &str = r#""not_landed_reason":"red check""#;
 
-#[test]
-fn an_outcome_against_the_recorded_verdict_is_refused_with_the_reason() {
-    for (recorded, outcome, reason) in [
-        ("FIX", reviewed(LANDED, "LAND"), "it says landed"),
-        ("LAND", reviewed(NOT_LANDED, "FIX"), "its review says FIX"),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("events.jsonl");
-        append_verdict(&path, &bound("req-1", recorded, "s-1", 1)).unwrap();
-        let refused = record_outcome(&path, &outcome, 2).unwrap_err().to_string();
-        assert!(refused.contains(reason), "{refused}");
-        assert!(load_outcomes(&path).unwrap().is_empty());
-        // The request's place is still free for the report that agrees.
-        record_outcome(&path, &reviewed(NOT_LANDED, recorded), 3).unwrap();
+/// The verdicts of request `req-1` in the order given, then the report.
+fn recorded(verdicts: &[&str], outcome: &OutcomeEvent) -> OutcomeEvent {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    for (at, verdict) in verdicts.iter().enumerate() {
+        let session = format!("s-{at}");
+        append_verdict(&path, &bound("req-1", verdict, &session, at as u64)).unwrap();
     }
+    assert_eq!(
+        record_outcome(&path, outcome, 9).unwrap(),
+        Recorded::Appended
+    );
+    let line = std::fs::read_to_string(&path).unwrap();
+    let written: OutcomeEvent = serde_json::from_str(line.lines().last().unwrap()).unwrap();
+    let read = load_outcomes(&path).unwrap().remove(0);
+    assert_eq!(read, written, "a reader of the raw line sees the mark too");
+    read
 }
 
 #[test]
-fn the_latest_bound_verdict_of_the_same_request_is_the_one_that_counts() {
+fn a_landing_is_recorded_whatever_the_verdicts_say_and_marked() {
+    for verdicts in [&["LAND", "FIX"][..], &["FIX", "LAND"], &["FIX"]] {
+        let outcome = recorded(verdicts, &reviewed(LANDED, "LAND"));
+        assert!(outcome.disagreement, "{verdicts:?}");
+    }
+    // A report that did not land is marked when LAND and FIX stand on the request.
+    assert!(recorded(&["LAND"], &reviewed(NOT_LANDED, "FIX")).disagreement);
+}
+
+#[test]
+fn verdicts_that_agree_leave_no_mark() {
+    assert!(!recorded(&["LAND", "LAND"], &reviewed(LANDED, "LAND")).disagreement);
+    assert!(!recorded(&["FIX"], &reviewed(NOT_LANDED, "FIX")).disagreement);
+    assert!(!recorded(&["LAND"], &reviewed(NOT_LANDED, "LAND")).disagreement);
+    assert!(!recorded(&[], &reviewed(LANDED, "LAND")).disagreement);
+}
+
+#[test]
+fn a_verdict_that_arrives_after_the_outcome_marks_it_too() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("events.jsonl");
-    append_verdict(&path, &bound("req-1", "FIX", "s-1", 1)).unwrap();
-    append_verdict(&path, &bound("req-1", "LAND", "s-2", 2)).unwrap();
-    append_verdict(&path, &bound("req-2", "FIX", "s-1", 3)).unwrap();
-    record_outcome(&path, &reviewed(LANDED, "LAND"), 4).unwrap();
+    append_verdict(&path, &bound("req-2", "FIX", "s-1", 1)).unwrap();
+    record_outcome(&path, &reviewed(LANDED, "LAND"), 2).unwrap();
+    assert!(
+        !load_outcomes(&path).unwrap()[0].disagreement,
+        "another request"
+    );
+
+    append_verdict(&path, &bound("req-1", "FIX", "s-1", 3)).unwrap();
+    assert!(load_outcomes(&path).unwrap()[0].disagreement);
+    // The same report again is still the same report.
+    assert_eq!(
+        record_outcome(&path, &reviewed(LANDED, "LAND"), 4).unwrap(),
+        Recorded::AlreadyRecorded
+    );
+}
+
+#[test]
+fn outcomes_kept_apart_from_their_verdicts_are_marked_after_joining() {
+    let dir = tempfile::tempdir().unwrap();
+    let (events, outcomes) = (dir.path().join("e.jsonl"), dir.path().join("o.jsonl"));
+    append_verdict(&events, &bound("req-1", "FIX", "s-1", 1)).unwrap();
+    record_outcome(&outcomes, &reviewed(LANDED, "LAND"), 2).unwrap();
+
+    let mut joined = load_events(&events).unwrap();
+    joined.extend(load_events(&outcomes).unwrap());
+    mark_disagreements(&mut joined);
+    assert!(matches!(&joined[1], Event::Outcome(o) if o.disagreement));
+}
+
+#[test]
+fn a_landing_after_a_report_that_did_not_land_is_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    record_outcome(&path, &reviewed(NOT_LANDED, "LAND"), 1).unwrap();
+    let landed = reviewed(LANDED, "LAND");
+    assert_eq!(
+        record_outcome(&path, &landed, 2).unwrap(),
+        Recorded::Appended
+    );
+    assert_eq!(
+        record_outcome(&path, &landed, 3).unwrap(),
+        Recorded::AlreadyRecorded
+    );
+    assert_eq!(load_outcomes(&path).unwrap().len(), 2);
+}
+
+#[test]
+fn an_outcome_that_names_another_order_or_slice_than_a_verdict_is_still_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    append_verdict(&path, &bound("req-1", "LAND", "s-1", 1)).unwrap();
+    let mut other = reviewed(LANDED, "LAND");
+    other.slice_id = "sl-9".into();
+    record_outcome(&path, &other, 2).unwrap();
+    assert_eq!(load_outcomes(&path).unwrap()[0].slice_id, "sl-9");
 }
 
 #[test]
@@ -227,23 +298,4 @@ fn an_outcome_names_order_slice_and_request() {
         let refused = format!("{:#}", OutcomeEvent::from_report(&text).unwrap_err());
         assert!(refused.contains(missing), "{refused}");
     }
-}
-
-#[test]
-fn an_outcome_that_names_another_slice_or_order_than_the_verdict_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("events.jsonl");
-    let mut verdict = bound("req-1", "LAND", "s-1", 1);
-    verdict.slice_id = Some("sl-1".into());
-    append_verdict(&path, &verdict).unwrap();
-    for (field, value) in [("slice", "sl-9"), ("order", "o-9")] {
-        let mut other = reviewed(LANDED, "LAND");
-        match field {
-            "slice" => other.slice_id = value.into(),
-            _ => other.order_id = value.into(),
-        }
-        let refused = record_outcome(&path, &other, 2).unwrap_err().to_string();
-        assert!(refused.contains(value), "{refused}");
-    }
-    record_outcome(&path, &reviewed(LANDED, "LAND"), 3).unwrap();
 }

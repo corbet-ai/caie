@@ -8,6 +8,7 @@
 //! `<journal>.torn`, and both say so on standard error. A broken line that ends in a newline
 //! is an error. An append that fails leaves the journal as it was.
 
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -265,95 +266,110 @@ pub enum Recorded {
     AlreadyRecorded,
 }
 
-/// Record the factory's final outcome of an attempt, one per `request_id`: the same report
-/// again writes nothing, a different one is refused, and so is one that contradicts the
-/// bound verdict this journal holds for the request. `now` stamps a report that has no `ts`.
+/// Record the factory's final outcome of an attempt.
+///
+/// A landing is a fact read back from main: it is recorded whatever the journal holds. The same
+/// report again writes nothing; another report that did not land is refused once the request
+/// has an outcome. The line carries `disagreement` when the verdicts on the request say so
+/// (see [`mark_disagreements`]). `now` stamps a report that has no `ts`.
 pub fn record_outcome(path: &Path, outcome: &OutcomeEvent, now: u64) -> Result<Recorded> {
     outcome.validate()?;
     let path = &resolve(path);
     let _lock = lock_exclusive(path)?;
-    let (events, _) = read_events(path)?;
-    for event in &events {
-        let Event::Outcome(known) = event else {
-            continue;
-        };
-        if known.request_id != outcome.request_id {
-            continue;
-        }
-        let again = OutcomeEvent {
-            ts: known.ts,
-            ..outcome.clone()
-        };
-        if again != *known {
+    let (mut events, _) = read_events(path)?;
+    let request = &outcome.request_id;
+    let mut known = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Outcome(known) if known.request_id == *request => Some(known),
+            _ => None,
+        })
+        .peekable();
+    let has_outcome = known.peek().is_some();
+    if known.any(|known| same_report(known, outcome)) {
+        return Ok(Recorded::AlreadyRecorded);
+    }
+    if has_outcome {
+        if outcome.landed_commit.is_none() {
             bail!(
-                "request {:?} already has another outcome in {}",
-                outcome.request_id,
+                "request {request:?} already has another outcome in {}",
                 path.display()
             );
         }
-        return Ok(Recorded::AlreadyRecorded);
-    }
-    if let Some(reason) = contradiction(&events, outcome) {
-        bail!(
-            "the outcome of request {:?} contradicts {}: {reason}",
-            outcome.request_id,
+        eprintln!(
+            "warning: {}: request {request:?} already had another outcome; the landing is \
+             recorded as well",
             path.display()
         );
     }
-    let stamped = OutcomeEvent {
+    if events.iter().any(|event| {
+        matches!(event, Event::Verdict(v) if v.request_id.as_ref() == Some(request)
+            && (v.order_id.as_ref().is_some_and(|id| *id != outcome.order_id)
+                || v.slice_id.as_ref().is_some_and(|id| *id != outcome.slice_id)))
+    }) {
+        eprintln!(
+            "warning: {}: the outcome of request {request:?} names another order or slice than \
+             a verdict on it",
+            path.display()
+        );
+    }
+    events.push(Event::Outcome(OutcomeEvent {
         ts: outcome.ts.or(Some(now)),
         ..outcome.clone()
-    };
-    append_line(path, &serde_json::to_string(&stamped)?)?;
+    }));
+    mark_disagreements(&mut events);
+    let line = serde_json::to_string(match events.last() {
+        Some(Event::Outcome(stamped)) => stamped,
+        _ => unreachable!("the outcome was pushed last"),
+    })?;
+    append_line(path, &line)?;
     Ok(Recorded::Appended)
 }
 
-/// Why `outcome` cannot stand beside the journal's latest bound verdict on its request
-/// (max `ts`, ties by file order), if it cannot.
-fn contradiction(events: &[Event], outcome: &OutcomeEvent) -> Option<String> {
-    let verdict = events
-        .iter()
-        .filter_map(|event| match event {
-            Event::Verdict(verdict) => Some(verdict),
-            Event::Outcome(_) => None,
-        })
-        .filter(|v| v.is_bound() && v.request_id.as_deref() == Some(&outcome.request_id))
-        .max_by_key(|v| v.ts)?;
-    if let Some(order) = &verdict.order_id
-        && *order != outcome.order_id
-    {
-        return Some(format!(
-            "it names order {:?}, the recorded verdict {order:?}",
-            outcome.order_id
-        ));
+/// Whether `known` is `report` recorded earlier: everything the journal adds is left aside.
+fn same_report(known: &OutcomeEvent, report: &OutcomeEvent) -> bool {
+    *known
+        == OutcomeEvent {
+            ts: known.ts,
+            disagreement: known.disagreement,
+            ..report.clone()
+        }
+}
+
+/// Set `disagreement` on every outcome whose request has a `FIX` beside a `LAND` or a landing,
+/// among all verdicts in `events` and the one the report names, in whatever order they came.
+/// A mark already there stays. [`load_events`] does this for one file; call it again after
+/// joining the events of two.
+pub fn mark_disagreements(events: &mut [Event]) {
+    let mut said: HashMap<String, (bool, bool)> = HashMap::new();
+    for event in events.iter() {
+        if let Event::Verdict(verdict) = event
+            && let Some(request) = &verdict.request_id
+        {
+            let (fix, land) = said.entry(request.clone()).or_default();
+            *fix |= verdict.verdict == "FIX";
+            *land |= verdict.verdict == "LAND";
+        }
     }
-    if let Some(slice) = &verdict.slice_id
-        && *slice != outcome.slice_id
-    {
-        return Some(format!(
-            "it names slice {:?}, the recorded verdict {slice:?}",
-            outcome.slice_id
-        ));
+    for event in events {
+        let Event::Outcome(outcome) = event else {
+            continue;
+        };
+        let (mut fix, mut land) = said.get(&outcome.request_id).copied().unwrap_or_default();
+        if let Some(review) = &outcome.review {
+            fix |= review.verdict == "FIX";
+            land |= review.verdict == "LAND";
+        }
+        outcome.disagreement |= fix && (land || outcome.landed_commit.is_some());
     }
-    if outcome.landed_commit.is_some() && verdict.verdict == "FIX" {
-        return Some("it says landed, the recorded verdict is FIX".to_owned());
-    }
-    let review = outcome.review.as_ref()?;
-    let same_commits =
-        verdict.base.as_ref() == Some(&review.base) && verdict.tip.as_ref() == Some(&review.tip);
-    (same_commits && review.verdict != verdict.verdict).then(|| {
-        format!(
-            "its review says {}, the recorded verdict on the same commits is {}",
-            review.verdict, verdict.verdict
-        )
-    })
 }
 
 /// Load every event from `path`, in file order (empty when the file does not exist).
 pub fn load_events(path: &Path) -> Result<Vec<Event>> {
     let path = &resolve(path);
     let _lock = lock_shared(path)?;
-    let (events, unfinished) = read_events(path)?;
+    let (mut events, unfinished) = read_events(path)?;
+    mark_disagreements(&mut events);
     if unfinished > 0 {
         eprintln!(
             "warning: {}: {unfinished} bytes of an unfinished last line ignored",
