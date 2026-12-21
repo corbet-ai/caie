@@ -72,6 +72,8 @@ fn verdicts_are_written_and_listed_as_bound_or_not() {
             "s-1",
             "--request-id",
             "req-2",
+            "--slice-id",
+            "sl-2",
         ],
         "",
     );
@@ -83,6 +85,7 @@ fn verdicts_are_written_and_listed_as_bound_or_not() {
     assert_eq!(rows[1]["bound"], true);
     assert_eq!(rows[1]["tip"], TIP);
     assert_eq!(rows[1]["session_id"], "s-1");
+    assert_eq!(rows[1]["slice_id"], "sl-2");
     let bound = listed(dir.path(), &["--bound"]);
     assert_eq!(bound.len(), 1);
     assert_eq!(bound[0]["order_id"], "o-2");
@@ -101,7 +104,7 @@ fn verdicts_are_written_and_listed_as_bound_or_not() {
 #[test]
 fn outcomes_come_from_a_report() {
     let dir = tempfile::tempdir().unwrap();
-    let report = r#"{"version":1,"request_id":"req-1","not_landed_reason":"red\tcheck\nsee log"}"#;
+    let report = r#"{"version":1,"order_id":"o-1","slice_id":"sl-1","request_id":"req-1","not_landed_reason":"red\tcheck\nsee log"}"#;
     let args = ["outcome", "--events", "events.jsonl"];
     assert!(ok(dir.path(), &args, report).contains("req-1 recorded"));
 

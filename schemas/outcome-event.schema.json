@@ -6,7 +6,9 @@
   "type": "object",
   "required": [
     "version",
-    "request_id"
+    "request_id",
+    "order_id",
+    "slice_id"
   ],
   "oneOf": [
     {
@@ -42,6 +44,14 @@
     },
     "request_id": {
       "$ref": "#/$defs/request_id"
+    },
+    "order_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "slice_id": {
+      "type": "string",
+      "minLength": 1
     },
     "review": {
       "type": "object",

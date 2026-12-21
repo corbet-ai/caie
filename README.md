@@ -13,8 +13,13 @@ Releases are declared in `.ci/release.toml` and cut on demand through `cidr` as 
 
 ## Input
 
+Three ids with three meanings run through every event of a job: `order_id` is
+what was asked for, `slice_id` one piece of it that lands, `request_id` one
+attempt at that piece.
+
 One verdict (`VerdictEvent`), handed in by the caller: order id (`order_id`),
-verdict (`LAND` or `FIX`), reviewer (`by`, optional) and timestamp (`ts`). Also
+verdict (`LAND` or `FIX`), reviewer (`by`, optional), timestamp (`ts`) and the
+slice reviewed (`slice_id`, optional). Also
 optional, and only together: the reviewed commits (`base` and `tip`), the
 reviewer's `maker` and `session_id`, and the `request_id` of the attempt. The
 shape is `schemas/verdict-event.schema.json`; `examples/` holds one line of each
@@ -31,7 +36,8 @@ the commit in hand.
 
 The outcome of an attempt is the factory's report, and nothing else: this crate
 never derives one (a `LAND` verdict is not a landing). A report is JSON with
-`version` (`1`), `request_id`, either `landed_commit` or `not_landed_reason`,
+`version` (`1`), `order_id`, `slice_id`, `request_id`, either `landed_commit` or
+`not_landed_reason`,
 and, where the attempt got that far, `review` (`verdict`, `base`, `tip`) and
 `check` (`green` or `red`). Unknown fields are kept; an unknown version is
 refused, and so is a `landed_commit` beside a `FIX` review or a red check. The
@@ -58,13 +64,14 @@ A recorded outcome (`record_outcome`) is the report plus `"event": "outcome"`
 and `ts`; a line without `event` is a verdict. There is one outcome per
 `request_id`: the same report again writes nothing, a different one is refused.
 So is a report that contradicts the latest bound verdict the file holds for that
-request: landed against a `FIX`, or another verdict on the same commits.
+request: landed against a `FIX`, another verdict on the same commits, or
+another order or slice.
 `load_verdicts`, `load_outcomes` and `load_events` read one kind or both.
 
 ## Command
 
     caie verdict <order-id> LAND|FIX --by <reviewer> --events FILE
-                 [--base ID --tip ID --maker M --session-id S --request-id R]
+                 [--slice-id S] [--base ID --tip ID --maker M --session-id S --request-id R]
     caie outcome --events FILE [--from REPORT]
     caie list --events FILE [--json] [--bound]
 

@@ -22,7 +22,11 @@ pub use outcome::{Check, OUTCOME_VERSION, OutcomeEvent, Review};
 /// older line with only some of them stays readable and is not bound.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerdictEvent {
+    /// What was asked for.
     pub order_id: String,
+    /// The piece of the order that lands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slice_id: Option<String>,
     pub verdict: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub by: String,
@@ -39,7 +43,7 @@ pub struct VerdictEvent {
     /// Session that reviewed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    /// The request (one attempt) this review belongs to.
+    /// The request (one attempt at the slice) this review belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
     /// Fields this version does not know, kept as read.
@@ -52,6 +56,7 @@ impl VerdictEvent {
     pub fn new(order_id: &str, verdict: &str, by: &str, ts: u64) -> Result<Self> {
         let event = Self {
             order_id: order_id.to_owned(),
+            slice_id: None,
             verdict: verdict.to_owned(),
             by: by.to_owned(),
             ts,
@@ -82,6 +87,9 @@ impl VerdictEvent {
     /// The rules a new verdict meets before it is written.
     pub fn validate(&self) -> Result<()> {
         self.check_readable()?;
+        if self.slice_id.as_ref().is_some_and(|v| v.trim().is_empty()) {
+            bail!("verdict slice_id must not be empty");
+        }
         let binding = [
             ("base", &self.base),
             ("tip", &self.tip),
@@ -274,6 +282,20 @@ fn contradiction(events: &[Event], outcome: &OutcomeEvent) -> Option<String> {
         })
         .filter(|v| v.is_bound() && v.request_id.as_deref() == Some(&outcome.request_id))
         .max_by_key(|v| v.ts)?;
+    if verdict.order_id != outcome.order_id {
+        return Some(format!(
+            "it names order {:?}, the recorded verdict {:?}",
+            outcome.order_id, verdict.order_id
+        ));
+    }
+    if let Some(slice) = &verdict.slice_id
+        && *slice != outcome.slice_id
+    {
+        return Some(format!(
+            "it names slice {:?}, the recorded verdict {slice:?}",
+            outcome.slice_id
+        ));
+    }
     if outcome.landed_commit.is_some() && verdict.verdict == "FIX" {
         return Some("it says landed, the recorded verdict is FIX".to_owned());
     }

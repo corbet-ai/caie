@@ -7,7 +7,7 @@ use caie::{
     load_verdicts, record_outcome,
 };
 
-const REPORT: &str = r#"{"version":1,"request_id":"req-1","not_landed_reason":"red check"}"#;
+const REPORT: &str = r#"{"version":1,"order_id":"o-1","slice_id":"sl-1","request_id":"req-1","not_landed_reason":"red check"}"#;
 
 fn report(text: &str) -> OutcomeEvent {
     OutcomeEvent::from_report(text).unwrap()
@@ -48,7 +48,7 @@ fn one_outcome_per_request() {
     );
 
     let other = report(
-        r#"{"version":1,"request_id":"req-1","landed_commit":"3333333333333333333333333333333333333333"}"#,
+        r#"{"version":1,"order_id":"o-1","slice_id":"sl-1","request_id":"req-1","landed_commit":"3333333333333333333333333333333333333333"}"#,
     );
     let refused = record_outcome(&path, &other, 30).unwrap_err().to_string();
     assert!(refused.contains("req-1"), "{refused}");
@@ -78,14 +78,16 @@ fn writers_racing_on_one_request_record_it_once() {
 fn unknown_fields_are_kept_and_unknown_versions_refused() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("events.jsonl");
-    let extended = r#"{"version":1,"request_id":"req-2","not_landed_reason":"abandoned","later":{"a":1},"review":{"verdict":"FIX","base":"1111111111111111111111111111111111111111","tip":"2222222222222222222222222222222222222222","by":"rev-a"}}"#;
+    let extended = r#"{"version":1,"order_id":"o-1","slice_id":"sl-1","request_id":"req-2","not_landed_reason":"abandoned","later":{"a":1},"review":{"verdict":"FIX","base":"1111111111111111111111111111111111111111","tip":"2222222222222222222222222222222222222222","by":"rev-a"}}"#;
     record_outcome(&path, &report(extended), 1).unwrap();
     let stored = &load_outcomes(&path).unwrap()[0];
     assert_eq!(stored.extra["later"]["a"], 1);
     assert_eq!(stored.review.as_ref().unwrap().extra["by"], "rev-a");
 
     for version in [r#""version":2,"#, r#""version":"1","#, ""] {
-        let text = format!(r#"{{{version}"request_id":"req-3","not_landed_reason":"x"}}"#);
+        let text = format!(
+            r#"{{{version}"order_id":"o-1","slice_id":"sl-1","request_id":"req-3","not_landed_reason":"x"}}"#
+        );
         let refused = OutcomeEvent::from_report(&text).unwrap_err().to_string();
         assert!(refused.contains("version"), "{refused}");
     }
@@ -101,7 +103,9 @@ fn reports_that_do_not_say_how_the_attempt_ended_are_refused() {
         r#","not_landed_reason":"x","event":"verdict""#,
         r#","not_landed_reason":"x","review":{"verdict":"LAND","base":"1111111111111111111111111111111111111111"}"#,
     ] {
-        let text = format!(r#"{{"version":1,"request_id":"req-4"{rest}}}"#);
+        let text = format!(
+            r#"{{"version":1,"order_id":"o-1","slice_id":"sl-1","request_id":"req-4"{rest}}}"#
+        );
         assert!(OutcomeEvent::from_report(&text).is_err(), "{text}");
     }
 }
@@ -134,7 +138,7 @@ fn a_landing_against_its_own_review_or_check_is_refused_and_takes_no_place() {
     };
     let with = |parts: &[&str]| {
         format!(
-            r#"{{"version":1,"request_id":"req-1",{}}}"#,
+            r#"{{"version":1,"order_id":"o-1","slice_id":"sl-1","request_id":"req-1",{}}}"#,
             parts.join(",")
         )
     };
@@ -171,7 +175,7 @@ fn bound(request: &str, verdict: &str, session: &str, ts: u64) -> VerdictEvent {
 
 fn reviewed(end: &str, verdict: &str) -> OutcomeEvent {
     report(&format!(
-        r#"{{"version":1,"request_id":"req-1",{end},"review":{{"verdict":"{verdict}","base":"{BASE}","tip":"{TIP}"}}}}"#
+        r#"{{"version":1,"order_id":"o-1","slice_id":"sl-1","request_id":"req-1",{end},"review":{{"verdict":"{verdict}","base":"{BASE}","tip":"{TIP}"}}}}"#
     ))
 }
 
@@ -203,4 +207,45 @@ fn the_latest_bound_verdict_of_the_same_request_is_the_one_that_counts() {
     append_verdict(&path, &bound("req-1", "LAND", "s-2", 2)).unwrap();
     append_verdict(&path, &bound("req-2", "FIX", "s-1", 3)).unwrap();
     record_outcome(&path, &reviewed(LANDED, "LAND"), 4).unwrap();
+}
+
+#[test]
+fn an_outcome_names_order_slice_and_request() {
+    let full = [
+        ("order_id", r#""order_id":"o-1""#),
+        ("slice_id", r#""slice_id":"sl-1""#),
+        ("request_id", r#""request_id":"req-1""#),
+    ];
+    for (missing, _) in full {
+        let ids: Vec<&str> = full
+            .iter()
+            .filter(|(name, _)| *name != missing)
+            .map(|(_, part)| *part)
+            .collect();
+        let text = format!(
+            r#"{{"version":1,{},"not_landed_reason":"x"}}"#,
+            ids.join(",")
+        );
+        let refused = format!("{:#}", OutcomeEvent::from_report(&text).unwrap_err());
+        assert!(refused.contains(missing), "{refused}");
+    }
+}
+
+#[test]
+fn an_outcome_that_names_another_slice_or_order_than_the_verdict_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    let mut verdict = bound("req-1", "LAND", "s-1", 1);
+    verdict.slice_id = Some("sl-1".into());
+    append_verdict(&path, &verdict).unwrap();
+    for (field, value) in [("slice", "sl-9"), ("order", "o-9")] {
+        let mut other = reviewed(LANDED, "LAND");
+        match field {
+            "slice" => other.slice_id = value.into(),
+            _ => other.order_id = value.into(),
+        }
+        let refused = record_outcome(&path, &other, 2).unwrap_err().to_string();
+        assert!(refused.contains(value), "{refused}");
+    }
+    record_outcome(&path, &reviewed(LANDED, "LAND"), 3).unwrap();
 }

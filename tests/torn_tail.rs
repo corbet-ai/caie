@@ -20,7 +20,7 @@ fn next() -> VerdictEvent {
 }
 
 fn outcome() -> OutcomeEvent {
-    OutcomeEvent::from_report(r#"{"version":1,"request_id":"r-1","not_landed_reason":"x"}"#)
+    OutcomeEvent::from_report(r#"{"version":1,"order_id":"o-1","slice_id":"sl-1","request_id":"r-1","not_landed_reason":"x"}"#)
         .unwrap()
 }
 

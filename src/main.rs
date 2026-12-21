@@ -29,6 +29,9 @@ enum Command {
         /// Reviewer
         #[arg(long)]
         by: String,
+        /// Piece of the order that was reviewed
+        #[arg(long)]
+        slice_id: Option<String>,
         #[arg(long, value_name = "FILE")]
         events: PathBuf,
         /// Full id of the commit the reviewed change starts from; bound verdicts give all of
@@ -76,6 +79,7 @@ fn main() -> Result<()> {
             order_id,
             verdict,
             by,
+            slice_id,
             events,
             base,
             tip,
@@ -84,6 +88,7 @@ fn main() -> Result<()> {
             request_id,
         } => {
             let event = VerdictEvent {
+                slice_id,
                 base,
                 tip,
                 maker,
@@ -178,6 +183,7 @@ fn line(event: &Event) -> String {
             "verdict".to_owned(),
             v.ts.to_string(),
             v.order_id.clone(),
+            v.slice_id.clone().unwrap_or_else(|| "-".to_owned()),
             v.verdict.clone(),
             v.by.clone(),
             commits(v),
@@ -185,6 +191,8 @@ fn line(event: &Event) -> String {
         Event::Outcome(o) => vec![
             "outcome".to_owned(),
             o.ts.map(|ts| ts.to_string()).unwrap_or_default(),
+            o.order_id.clone(),
+            o.slice_id.clone(),
             o.request_id.clone(),
             match (&o.landed_commit, &o.not_landed_reason) {
                 (Some(commit), _) => format!("landed {commit}"),

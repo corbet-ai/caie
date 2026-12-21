@@ -42,6 +42,10 @@ pub struct OutcomeEvent {
     pub event: String,
     /// The attempt's request.
     pub request_id: String,
+    /// What was asked for.
+    pub order_id: String,
+    /// The piece of the order the attempt was at.
+    pub slice_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,6 +95,11 @@ impl OutcomeEvent {
             );
         }
         check_request_id(&self.request_id)?;
+        for (field, value) in [("order_id", &self.order_id), ("slice_id", &self.slice_id)] {
+            if value.trim().is_empty() {
+                bail!("outcome {field} must not be empty");
+            }
+        }
         if let Some(review) = &self.review {
             check_verdict(&review.verdict)?;
             check_commit_id("review base", &review.base)?;

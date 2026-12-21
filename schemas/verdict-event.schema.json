@@ -22,6 +22,10 @@
       "type": "string",
       "minLength": 1
     },
+    "slice_id": {
+      "type": "string",
+      "minLength": 1
+    },
     "verdict": {
       "type": "string",
       "enum": [
