@@ -163,3 +163,60 @@ fn refusals_write_nothing() {
     assert_eq!(output.status.code(), Some(1));
     assert!(!dir.path().join("events.jsonl").exists());
 }
+
+#[test]
+fn an_unfinished_line_is_named_on_standard_error() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("events.jsonl"),
+        r#"{"order_id":"o-0","verd"#,
+    )
+    .unwrap();
+
+    let listed = caie(dir.path(), &["list", "--events", "events.jsonl"], "");
+    assert!(listed.status.success());
+    let warning = String::from_utf8_lossy(&listed.stderr);
+    assert!(
+        warning.contains("unfinished last line ignored"),
+        "{warning}"
+    );
+
+    let verdict = [
+        "verdict",
+        "o-1",
+        "LAND",
+        "--by",
+        "rev-a",
+        "--events",
+        "events.jsonl",
+    ];
+    let written = caie(dir.path(), &verdict, "");
+    assert!(written.status.success());
+    let warning = String::from_utf8_lossy(&written.stderr);
+    assert!(warning.contains("moved to"), "{warning}");
+    assert!(warning.contains("events.jsonl.torn"), "{warning}");
+}
+
+/// A file size limit of one KiB stands in for a full disk: the new line crosses it, so the
+/// write stops half way.
+#[test]
+fn a_failed_write_leaves_the_journal_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("events.jsonl");
+    let old = format!(
+        "{{\"order_id\":\"{}\",\"verdict\":\"LAND\",\"ts\":1}}\n",
+        "o".repeat(940)
+    );
+    std::fs::write(&journal, &old).unwrap();
+
+    let output = Command::new("bash")
+        .args(["-c", r#"trap "" XFSZ; ulimit -f 1; exec "$0" "$@""#])
+        .arg(env!("CARGO_BIN_EXE_caie"))
+        .args(["verdict", "o-1", "LAND", "--by", &"r".repeat(200)])
+        .args(["--events", "events.jsonl"])
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(std::fs::read_to_string(&journal).unwrap(), old);
+}

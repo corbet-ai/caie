@@ -2,12 +2,18 @@
 //! `cai report`, and the final outcome of each attempt as the factory reports it.
 //!
 //! Writers and readers of one journal meet at `<journal>.lock`, so several processes may share it.
+//!
+//! A last line without a newline that is not a whole JSON value was never acknowledged (the
+//! writer died mid-line, or has not finished). Readers ignore it, the next writer moves it to
+//! `<journal>.torn`, and both say so on standard error. A broken line that ends in a newline
+//! is an error. An append that fails leaves the journal as it was.
 
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -184,10 +190,11 @@ fn check_request_id(id: &str) -> Result<()> {
 pub fn append_verdict(path: &Path, event: &VerdictEvent) -> Result<Recorded> {
     event.validate()?;
     let line = serde_json::to_string(event)?;
+    let path = &resolve(path);
     let _lock = lock_exclusive(path)?;
     if let Some(request) = &event.request_id {
         let mut recorded = false;
-        for known in read_events(path)? {
+        for known in read_events(path)?.0 {
             let Event::Verdict(known) = known else {
                 continue;
             };
@@ -240,8 +247,9 @@ pub enum Recorded {
 /// bound verdict this journal holds for the request. `now` stamps a report that has no `ts`.
 pub fn record_outcome(path: &Path, outcome: &OutcomeEvent, now: u64) -> Result<Recorded> {
     outcome.validate()?;
+    let path = &resolve(path);
     let _lock = lock_exclusive(path)?;
-    let events = read_events(path)?;
+    let (events, _) = read_events(path)?;
     for event in &events {
         let Event::Outcome(known) = event else {
             continue;
@@ -318,8 +326,16 @@ fn contradiction(events: &[Event], outcome: &OutcomeEvent) -> Option<String> {
 
 /// Load every event from `path`, in file order (empty when the file does not exist).
 pub fn load_events(path: &Path) -> Result<Vec<Event>> {
+    let path = &resolve(path);
     let _lock = lock_shared(path)?;
-    read_events(path)
+    let (events, unfinished) = read_events(path)?;
+    if unfinished > 0 {
+        eprintln!(
+            "warning: {}: {unfinished} bytes of an unfinished last line ignored",
+            path.display()
+        );
+    }
+    Ok(events)
 }
 
 /// Load all verdict events from `path`, in file order.
@@ -344,20 +360,22 @@ pub fn load_outcomes(path: &Path) -> Result<Vec<OutcomeEvent>> {
     Ok(outcomes.collect())
 }
 
-/// The caller holds the lock. An unfinished last line is skipped: readers never write.
-fn read_events(path: &Path) -> Result<Vec<Event>> {
+/// The events and the length of an unfinished last line, which is not among them. The caller
+/// holds the lock.
+fn read_events(path: &Path) -> Result<(Vec<Event>, usize)> {
     let bytes = read_journal(path)?;
-    let (whole, tail) = split_tail(&bytes);
-    let text = if is_torn(tail) { whole } else { &bytes[..] };
+    let (_, tail) = split_tail(&bytes);
+    let unfinished = if is_torn(tail) { tail.len() } else { 0 };
     let mut out = Vec::new();
-    for (idx, line) in text.split(|&byte| byte == b'\n').enumerate() {
+    let finished = &bytes[..bytes.len() - unfinished];
+    for (idx, line) in finished.split(|&byte| byte == b'\n').enumerate() {
         if line.trim_ascii().is_empty() {
             continue;
         }
         let event = parse_bytes(line).with_context(|| format!("{}:{}", path.display(), idx + 1))?;
         out.push(event);
     }
-    Ok(out)
+    Ok((out, unfinished))
 }
 
 /// The journal split after its last newline: whole lines, and an unterminated tail.
@@ -372,7 +390,7 @@ fn split_tail(bytes: &[u8]) -> (&[u8], &[u8]) {
 /// Whether an unterminated tail is a write that never finished: not a whole JSON value
 /// (possibly cut inside a character). Nobody was told it was written.
 fn is_torn(tail: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(tail).is_err()
+    !tail.trim_ascii().is_empty() && serde_json::from_slice::<IgnoredAny>(tail).is_err()
 }
 
 fn parse_bytes(line: &[u8]) -> Result<Event> {
@@ -403,9 +421,40 @@ pub fn load_bound_verdicts(path: &Path) -> Result<Vec<VerdictEvent>> {
     Ok(verdicts)
 }
 
-fn lock_path(journal: &Path) -> PathBuf {
+/// The file the journal path leads to, so that every name of one journal meets on one lock.
+/// A journal that does not exist yet is followed through a dangling symlink and placed in its
+/// resolved directory.
+fn resolve(path: &Path) -> PathBuf {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    let mut path = path.to_path_buf();
+    // As many links as the kernel follows; a loop fails at open.
+    for _ in 0..40 {
+        let Ok(target) = std::fs::read_link(&path) else {
+            break;
+        };
+        // An absolute target replaces the whole path.
+        path = path.parent().unwrap_or(Path::new("")).join(target);
+    }
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return path;
+    };
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    match std::fs::canonicalize(dir) {
+        Ok(dir) => dir.join(name),
+        Err(_) => path,
+    }
+}
+
+/// The file `<journal><suffix>` beside the journal.
+fn beside(journal: &Path, suffix: &str) -> PathBuf {
     let mut name = journal.as_os_str().to_owned();
-    name.push(".lock");
+    name.push(suffix);
     PathBuf::from(name)
 }
 
@@ -417,7 +466,7 @@ fn lock_exclusive(journal: &Path) -> Result<File> {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("cannot create {}", parent.display()))?;
     }
-    let path = lock_path(journal);
+    let path = beside(journal, ".lock");
     let file = OpenOptions::new()
         .create(true)
         .append(true)
@@ -431,7 +480,7 @@ fn lock_exclusive(journal: &Path) -> Result<File> {
 /// Take the journal's shared lock. A journal no writer has locked yet is read as it is:
 /// reading creates no file.
 fn lock_shared(journal: &Path) -> Result<Option<File>> {
-    let path = lock_path(journal);
+    let path = beside(journal, ".lock");
     let file = match File::open(&path) {
         Ok(file) => file,
         Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
@@ -451,10 +500,38 @@ fn read_journal(path: &Path) -> Result<Vec<u8>> {
     }
 }
 
-/// Append one line and fsync. The caller holds the exclusive lock.
+/// Cut the unfinished last line off the journal, `keep` bytes long without it, and keep its
+/// bytes in `<journal>.torn`.
+fn set_aside(path: &Path, journal: &File, keep: u64, unfinished: &[u8]) -> Result<()> {
+    let aside = beside(path, ".torn");
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&aside)
+        .and_then(|mut file| {
+            file.write_all(unfinished)?;
+            file.write_all(b"\n")?;
+            file.sync_all()
+        })
+        .with_context(|| format!("cannot write {}", aside.display()))?;
+    journal
+        .set_len(keep)
+        .and_then(|()| journal.sync_all())
+        .with_context(|| format!("cannot cut {}", path.display()))?;
+    eprintln!(
+        "warning: {}: {} bytes of an unfinished last line moved to {}",
+        path.display(),
+        unfinished.len(),
+        aside.display()
+    );
+    Ok(())
+}
+
+/// Append one line and fsync; on failure the journal keeps its old length. The caller holds
+/// the exclusive lock.
 ///
-/// An unterminated last line is settled first: a torn write is cut off, a whole record is
-/// completed with its newline, and a whole line this crate refuses stops the append.
+/// An unterminated last line is settled first: a torn write is set aside, a whole record is
+/// completed with its newline, and a whole value this crate refuses stops the append.
 fn append_line(path: &Path, line: &str) -> Result<()> {
     let mut file = OpenOptions::new()
         .create(true)
@@ -466,24 +543,26 @@ fn append_line(path: &Path, line: &str) -> Result<()> {
     file.read_to_end(&mut bytes)
         .with_context(|| format!("cannot read {}", path.display()))?;
     let (whole, tail) = split_tail(&bytes);
+    let mut len = bytes.len() as u64;
     let mut out = Vec::with_capacity(line.len() + 2);
-    if !tail.is_empty() {
-        if is_torn(tail) {
-            file.set_len(whole.len() as u64)
-                .with_context(|| format!("cannot cut {}", path.display()))?;
-        } else {
+    if is_torn(tail) {
+        len = whole.len() as u64;
+        set_aside(path, &file, len, tail)?;
+    } else if !tail.is_empty() {
+        if !tail.trim_ascii().is_empty() {
             parse_bytes(tail)
                 .with_context(|| format!("{}: the last line is refused", path.display()))?;
-            out.push(b'\n');
         }
+        out.push(b'\n');
     }
     out.extend_from_slice(line.as_bytes());
     out.push(b'\n');
-    file.write_all(&out)
-        .with_context(|| format!("cannot write {}", path.display()))?;
-    file.sync_all()
-        .with_context(|| format!("cannot sync {}", path.display()))?;
-    Ok(())
+    let written = file.write_all(&out).and_then(|()| file.sync_all());
+    if written.is_err() {
+        // If this fails too, the next writer finds an unfinished line and sets it aside.
+        let _ = file.set_len(len);
+    }
+    written.with_context(|| format!("cannot write {}", path.display()))
 }
 
 #[cfg(test)]

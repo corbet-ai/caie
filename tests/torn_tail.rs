@@ -38,7 +38,6 @@ fn an_unfinished_line_is_skipped_by_readers_and_cut_by_the_next_writer() {
     for tail in [
         br#"{"order_id":"o-1","verd"#.as_slice(),
         cut_inside_a_character.as_slice(),
-        b"   ",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let bytes = [GOOD.as_bytes(), tail].concat();
@@ -54,7 +53,19 @@ fn an_unfinished_line_is_skipped_by_readers_and_cut_by_the_next_writer() {
             text.starts_with(GOOD) && text.lines().count() == 2,
             "{text:?}"
         );
+        let aside = std::fs::read(dir.path().join("events.jsonl.torn")).unwrap();
+        assert_eq!(aside, [tail, b"\n"].concat(), "the cut bytes are kept");
     }
+}
+
+#[test]
+fn a_blank_unterminated_line_is_completed_not_set_aside() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = journal(dir.path(), [GOOD, "   "].concat().as_bytes());
+    assert_eq!(orders(&path), ["o-0"]);
+    append_verdict(&path, &next()).unwrap();
+    assert_eq!(orders(&path), ["o-0", "o-2"]);
+    assert!(!dir.path().join("events.jsonl.torn").exists());
 }
 
 #[test]
@@ -89,6 +100,7 @@ fn a_whole_line_that_is_refused_is_never_cut() {
         assert!(append_verdict(&path, &next()).is_err(), "{tail}");
         assert!(record_outcome(&path, &outcome(), 3).is_err(), "{tail}");
         assert_eq!(std::fs::read(&path).unwrap(), bytes.as_bytes(), "{tail}");
+        assert!(!dir.path().join("events.jsonl.torn").exists(), "{tail}");
     }
 }
 

@@ -59,3 +59,27 @@ fn load_waits_for_the_lock_holder() {
     assert_eq!(finished.recv_timeout(Duration::from_secs(10)).unwrap(), 1);
     reader.join().unwrap().unwrap();
 }
+
+/// Two names of one journal must not get two locks: a writer through the second would cut
+/// what a writer through the first is still writing.
+#[test]
+fn a_symlink_and_its_target_share_one_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("real")).unwrap();
+    let link = dir.path().join("events.jsonl");
+    std::os::unix::fs::symlink("real/events.jsonl", &link).unwrap();
+
+    let lock = std::fs::File::create(dir.path().join("real/events.jsonl.lock")).unwrap();
+    lock.lock().unwrap();
+    let event = VerdictEvent::new("o-1", "LAND", "rev-a", 1).unwrap();
+    let writer = std::thread::spawn({
+        let link = link.clone();
+        move || append_verdict(&link, &event).unwrap()
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(!writer.is_finished(), "the writer took another lock");
+    drop(lock);
+    writer.join().unwrap();
+    assert_eq!(load_verdicts(&link).unwrap().len(), 1);
+    assert!(!dir.path().join("events.jsonl.lock").exists());
+}
