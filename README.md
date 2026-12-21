@@ -20,26 +20,29 @@ caller.
 
 One JSON line per verdict appended to a file and fsynced (`append_verdict`),
 with `by` omitted when empty; all verdicts loaded back (`load_verdicts`).
+Writers take an exclusive lock on `<file>.lock` and readers a shared one, so
+several processes may share one file.
 
 ## Where it runs
 
-Inside the `cai` process that depends on the `cai-e` crate. State stays in the
+Inside the `cai` process that depends on the `caie` crate. State stays in the
 caller's `events.jsonl` file; this crate holds none of its own.
 
 ## What it adopts
 
-Nothing new — moved as-is from `corbet-ai/cai` letter `e`, using `serde_json`
-JSON-lines formatting.
+Moved from `corbet-ai/cai` letter `e`, using `serde_json` JSON-lines formatting
+and the file locks of the Rust standard library.
 
 ## Fixtures
 
-The round-trip unit test in `src/lib.rs` is the fixture.
+The round-trip unit test in `src/lib.rs` and the lock tests in
+`tests/journal_lock.rs`.
 
 ## State
 
-`cai-e` is moved here from `corbet-ai/cai` (`e/`). `corbet-ai/cai` still carries
-its own copy until slice `04-cai-depend-on-caie` switches it to depend on this
-repository.
+The crate was named `cai-e` in `corbet-ai/cai` (`e/`), which still carries its
+own copy. That copy does not take the lock, so the guarantee above holds once
+every writer of a file goes through this crate.
 
 ## Licences
 

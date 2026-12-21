@@ -1,7 +1,10 @@
-//! `cai-e`: verdict events (`LAND`/`FIX`) appended per order and joined by `cai report`.
+//! `caie`: verdict events (`LAND`/`FIX`) appended per order and joined by `cai report`.
+//!
+//! Writers and readers of one journal meet at `<journal>.lock`, so several processes may share it.
 
-use std::io::Write;
-use std::path::Path;
+use std::fs::{File, OpenOptions};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -33,35 +36,19 @@ impl VerdictEvent {
     }
 }
 
-/// Append one verdict event as a JSON line (fsynced, creating parent directories).
+/// Append one verdict event as a JSON line (under the journal's exclusive lock, fsynced,
+/// creating parent directories).
 pub fn append_verdict(path: &Path, event: &VerdictEvent) -> Result<()> {
     VerdictEvent::new(&event.order_id, &event.verdict, &event.by, event.ts)?;
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("cannot create {}", parent.display()))?;
-    }
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .with_context(|| format!("cannot open {}", path.display()))?;
-    let mut line = serde_json::to_string(event)?;
-    line.push('\n');
-    f.write_all(line.as_bytes())?;
-    f.sync_all()
-        .with_context(|| format!("cannot sync {}", path.display()))?;
-    Ok(())
+    let line = serde_json::to_string(event)?;
+    let _lock = lock_exclusive(path)?;
+    append_line(path, &line)
 }
 
 /// Load all verdict events from `path` (empty when the file does not exist).
 pub fn load_verdicts(path: &Path) -> Result<Vec<VerdictEvent>> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+    let _lock = lock_shared(path)?;
+    let text = read_journal(path)?;
     let mut out = Vec::new();
     for (idx, line) in text.lines().enumerate() {
         let trimmed = line.trim();
@@ -74,6 +61,81 @@ pub fn load_verdicts(path: &Path) -> Result<Vec<VerdictEvent>> {
         out.push(event);
     }
     Ok(out)
+}
+
+fn lock_path(journal: &Path) -> PathBuf {
+    let mut name = journal.as_os_str().to_owned();
+    name.push(".lock");
+    PathBuf::from(name)
+}
+
+/// Take the journal's exclusive lock; dropping the returned file releases it.
+fn lock_exclusive(journal: &Path) -> Result<File> {
+    if let Some(parent) = journal.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("cannot create {}", parent.display()))?;
+    }
+    let path = lock_path(journal);
+    let file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    file.lock()
+        .with_context(|| format!("cannot lock {}", path.display()))?;
+    Ok(file)
+}
+
+/// Take the journal's shared lock. A journal no writer has locked yet is read as it is:
+/// reading creates no file.
+fn lock_shared(journal: &Path) -> Result<Option<File>> {
+    let path = lock_path(journal);
+    let file = match File::open(&path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err).with_context(|| format!("cannot open {}", path.display())),
+    };
+    file.lock_shared()
+        .with_context(|| format!("cannot lock {}", path.display()))?;
+    Ok(Some(file))
+}
+
+/// The journal's text, empty when it does not exist. The caller holds the lock.
+fn read_journal(path: &Path) -> Result<String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => Err(err).with_context(|| format!("cannot read {}", path.display())),
+    }
+}
+
+/// Append one line and fsync. The caller holds the exclusive lock.
+fn append_line(path: &Path, line: &str) -> Result<()> {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(path)
+        .with_context(|| format!("cannot open {}", path.display()))?;
+    let mut bytes = Vec::with_capacity(line.len() + 2);
+    // A writer that died mid-line left no newline: start a new line so this record stays whole.
+    if file.seek(SeekFrom::End(0))? > 0 {
+        file.seek(SeekFrom::End(-1))?;
+        let mut last = [0u8];
+        file.read_exact(&mut last)?;
+        if last[0] != b'\n' {
+            bytes.push(b'\n');
+        }
+    }
+    bytes.extend_from_slice(line.as_bytes());
+    bytes.push(b'\n');
+    file.write_all(&bytes)
+        .with_context(|| format!("cannot write {}", path.display()))?;
+    file.sync_all()
+        .with_context(|| format!("cannot sync {}", path.display()))?;
+    Ok(())
 }
 
 #[cfg(test)]

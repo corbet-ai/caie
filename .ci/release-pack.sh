@@ -17,7 +17,7 @@ git -C "$root" archive HEAD | tar -x -C "$work"
 export CARGO_TARGET_DIR="$work/target"
 # No compiler wrapper of the job's environment may touch the release's bytes.
 export RUSTC_WRAPPER='' RUSTC_WORKSPACE_WRAPPER='' CARGO_BUILD_RUSTC_WRAPPER='' CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER=''
-crate_version=$(cd "$work" && cargo pkgid -p cai-e | sed 's/.*[#@]//')
+crate_version=$(cd "$work" && cargo pkgid -p caie | sed 's/.*[#@]//')
 if [ "$crate_version" != "$CIDR_RELEASE_VERSION" ]; then
   echo "Cargo.toml does not say version $CIDR_RELEASE_VERSION (says $crate_version)" >&2
   exit 1
