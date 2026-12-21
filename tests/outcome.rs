@@ -64,19 +64,45 @@ fn a_slice_is_given_up_by_sending_the_last_outcome_again_closed() {
         record_outcome(&path, &open("req-1", r#","slice_closed":false"#), 2).unwrap(),
         Recorded::AlreadyRecorded
     );
-    assert_eq!(
-        record_outcome(&path, &open("req-1", CLOSED), 3).unwrap(),
-        Recorded::Appended
-    );
+    let mut given_up = open("req-1", CLOSED);
+    given_up.not_landed_reason = Some("given up".into());
+    for (at, recorded) in [(3, Recorded::Appended), (4, Recorded::AlreadyRecorded)] {
+        assert_eq!(record_outcome(&path, &given_up, at).unwrap(), recorded);
+    }
     // A late repeat of the first report does not reopen the slice.
     assert_eq!(
-        record_outcome(&path, &open("req-1", ""), 4).unwrap(),
+        record_outcome(&path, &open("req-1", ""), 5).unwrap(),
         Recorded::AlreadyRecorded
     );
     let events = load_events(&path).unwrap();
     let counting = counting_outcomes(&events);
     assert!(counting["req-1"].closes_slice());
     assert_eq!(counting.len(), 1);
+    assert_eq!(load_outcomes(&path).unwrap().len(), 2);
+}
+
+#[test]
+fn another_report_that_leaves_the_slice_open_stays_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    record_outcome(&path, &open("req-1", ""), 1).unwrap();
+    let mut other = open("req-1", "");
+    other.not_landed_reason = Some("abandoned".into());
+    for after in ["the first report", "the closing report"] {
+        let refused = record_outcome(&path, &other, 2).unwrap_err().to_string();
+        assert!(refused.contains("slice_closed"), "after {after}: {refused}");
+        record_outcome(&path, &open("req-1", CLOSED), 3).unwrap();
+    }
+}
+
+#[test]
+fn slice_closed_is_a_boolean() {
+    for closed in [r#","slice_closed":"yes""#, r#","slice_closed":1"#] {
+        let text = format!(
+            r#"{{"version":1,"order_id":"o-1","slice_id":"sl-1","request_id":"req-1","not_landed_reason":"x"{closed}}}"#
+        );
+        assert!(OutcomeEvent::from_report(&text).is_err(), "{text}");
+    }
 }
 
 #[test]

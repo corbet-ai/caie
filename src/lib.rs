@@ -298,9 +298,10 @@ pub enum Recorded {
 /// Record the factory's outcome of an attempt.
 ///
 /// A landing is a fact read back from main: it is recorded whatever the journal holds, and it
-/// is never taken back, so a report that did not land is refused after one. Otherwise the last
-/// report of a request counts ([`counting_outcomes`]); that is how a slice is given up, by
-/// sending the last outcome again with `slice_closed`. A report already there writes nothing.
+/// is never taken back, so a report that did not land is refused after one. A slice is given up
+/// by sending its last outcome again with `slice_closed`; that and a landing are all that may
+/// follow a report of a request, and the last one counts ([`counting_outcomes`]). A report
+/// already there writes nothing.
 /// The line carries `disagreement` when the verdicts on the request say so (see
 /// [`mark_disagreements`]). `now` stamps a report that has no `ts`.
 pub fn record_outcome(path: &Path, outcome: &OutcomeEvent, now: u64) -> Result<Recorded> {
@@ -319,11 +320,20 @@ pub fn record_outcome(path: &Path, outcome: &OutcomeEvent, now: u64) -> Result<R
     if known.iter().any(|known| same_report(known, outcome)) {
         return Ok(Recorded::AlreadyRecorded);
     }
-    if outcome.landed_commit.is_none() && known.iter().any(|k| k.landed_commit.is_some()) {
-        bail!(
-            "request {request:?} landed according to {}: a recorded landing is never taken back",
-            path.display()
-        );
+    if outcome.landed_commit.is_none() {
+        if known.iter().any(|k| k.landed_commit.is_some()) {
+            bail!(
+                "request {request:?} landed according to {}: a recorded landing is never taken back",
+                path.display()
+            );
+        }
+        if !known.is_empty() && !outcome.closes_slice() {
+            bail!(
+                "request {request:?} already has another outcome in {}: after it only a landing or \
+                 a report with slice_closed true follows",
+                path.display()
+            );
+        }
     }
     if events.iter().filter_map(Event::verdict).any(|v| {
         v.request_id.as_ref() == Some(request)

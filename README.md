@@ -70,11 +70,14 @@ verdicts are all appended.
 
 A recorded outcome (`record_outcome`) is the report plus `"event": "outcome"`
 and `ts`; a line without `event` is a verdict. A report already in the file
-writes nothing. A request may have several: the last one counts, and a slice is
-given up by sending its last outcome again with `slice_closed: true`. A landing
-is a fact read back from main: it is always recorded, whatever the verdicts or an
-earlier report say, and never taken back, so a report that did not land is
-refused after it. `counting_outcomes` applies this rule for readers.
+writes nothing. A slice is given up by sending its last outcome again with
+`slice_closed: true`. A landing is a fact read back from main: it is always
+recorded, whatever the verdicts or an earlier report say, and never taken back.
+Nothing else follows a report of the same `request_id`: another one that leaves
+the slice open is refused, as is one that did not land after a landing.
+
+A request can so have several lines. Count requests, not lines: the last outcome
+of a request counts, except that a landing stays (`counting_outcomes`).
 
 An outcome carries `disagreement: true` when a `FIX` stands beside a `LAND` or a
 landing among the verdicts on its request, the reported one included. The order
