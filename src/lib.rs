@@ -3,10 +3,13 @@
 //!
 //! Writers and readers of one journal meet at `<journal>.lock`, so several processes may share it.
 //!
+//! No line fails a whole read: one from before the three ids (order, slice, request) comes back
+//! as old form, one that cannot be read as [`Event::Broken`] with its number and the reason.
+//!
 //! A last line without a newline that is not a whole JSON value was never acknowledged (the
 //! writer died mid-line, or has not finished). Readers ignore it, the next writer moves it to
-//! `<journal>.torn`, and both say so on standard error. A broken line that ends in a newline
-//! is an error. An append that fails leaves the journal as it was.
+//! `<journal>.torn`, and both say so on standard error. An append that fails leaves the journal
+//! as it was.
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
@@ -20,7 +23,7 @@ use serde_json::{Map, Value};
 
 mod outcome;
 
-pub use outcome::{Check, OUTCOME_VERSION, OutcomeEvent, Review};
+pub use outcome::{Check, OUTCOME_VERSION, OldOutcome, OutcomeEvent, Review};
 
 /// A reviewer verdict: `LAND` (accepted) or `FIX` (needs another round).
 ///
@@ -212,10 +215,8 @@ pub fn append_verdict(path: &Path, event: &VerdictEvent) -> Result<Recorded> {
     let _lock = lock_exclusive(path)?;
     if let Some(request) = &event.request_id {
         let mut recorded = false;
-        for known in read_events(path)?.0 {
-            let Event::Verdict(known) = known else {
-                continue;
-            };
+        let (events, _) = read_events(path)?;
+        for known in events.iter().filter_map(Event::verdict) {
             if known.request_id != event.request_id
                 || known.session_id != event.session_id
                 || known.base != event.base
@@ -230,7 +231,10 @@ pub fn append_verdict(path: &Path, event: &VerdictEvent) -> Result<Recorded> {
                     path.display()
                 );
             }
-            if known.order_id != event.order_id || known.slice_id != event.slice_id {
+            // A line from before slice_id has none to compare.
+            if known.order_id != event.order_id
+                || (known.slice_id.is_some() && known.slice_id != event.slice_id)
+            {
                 bail!(
                     "this review of request {request:?} is already recorded for another order or slice in {}",
                     path.display()
@@ -252,11 +256,35 @@ pub fn append_verdict(path: &Path, event: &VerdictEvent) -> Result<Recorded> {
     Ok(Recorded::Appended)
 }
 
-/// One line of the journal.
+/// One line of the journal as it reads.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Verdict(VerdictEvent),
     Outcome(OutcomeEvent),
+    /// A verdict from before the three ids: it names an order without slice or request.
+    OldVerdict(VerdictEvent),
+    /// An outcome from before the three ids.
+    OldOutcome(OldOutcome),
+    /// A line this version cannot read.
+    Broken(BrokenLine),
+}
+
+impl Event {
+    /// The verdict of the line, old form or not.
+    pub fn verdict(&self) -> Option<&VerdictEvent> {
+        match self {
+            Self::Verdict(verdict) | Self::OldVerdict(verdict) => Some(verdict),
+            _ => None,
+        }
+    }
+}
+
+/// Where a journal holds a line that cannot be read, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrokenLine {
+    /// Counted from 1.
+    pub line: usize,
+    pub reason: String,
 }
 
 /// Whether [`append_verdict`] or [`record_outcome`] wrote a line.
@@ -302,10 +330,15 @@ pub fn record_outcome(path: &Path, outcome: &OutcomeEvent, now: u64) -> Result<R
             path.display()
         );
     }
-    if events.iter().any(|event| {
-        matches!(event, Event::Verdict(v) if v.request_id.as_ref() == Some(request)
-            && (v.order_id.as_ref().is_some_and(|id| *id != outcome.order_id)
-                || v.slice_id.as_ref().is_some_and(|id| *id != outcome.slice_id)))
+    if events.iter().filter_map(Event::verdict).any(|v| {
+        v.request_id.as_ref() == Some(request)
+            && (v
+                .order_id
+                .as_ref()
+                .is_some_and(|id| *id != outcome.order_id)
+                || v.slice_id
+                    .as_ref()
+                    .is_some_and(|id| *id != outcome.slice_id))
     }) {
         eprintln!(
             "warning: {}: the outcome of request {request:?} names another order or slice than \
@@ -342,10 +375,8 @@ fn same_report(known: &OutcomeEvent, report: &OutcomeEvent) -> bool {
 /// joining the events of two.
 pub fn mark_disagreements(events: &mut [Event]) {
     let mut said: HashMap<String, (bool, bool)> = HashMap::new();
-    for event in events.iter() {
-        if let Event::Verdict(verdict) = event
-            && let Some(request) = &verdict.request_id
-        {
+    for verdict in events.iter().filter_map(Event::verdict) {
+        if let Some(request) = &verdict.request_id {
             let (fix, land) = said.entry(request.clone()).or_default();
             *fix |= verdict.verdict == "FIX";
             *land |= verdict.verdict == "LAND";
@@ -379,26 +410,46 @@ pub fn load_events(path: &Path) -> Result<Vec<Event>> {
     Ok(events)
 }
 
-/// Load all verdict events from `path`, in file order.
+/// Load all verdicts from `path`, old form too, in file order. A broken line is named on
+/// standard error; [`load_events`] hands it to the caller.
 pub fn load_verdicts(path: &Path) -> Result<Vec<VerdictEvent>> {
-    let verdicts = load_events(path)?
-        .into_iter()
-        .filter_map(|event| match event {
-            Event::Verdict(verdict) => Some(verdict),
-            Event::Outcome(_) => None,
-        });
-    Ok(verdicts.collect())
+    let mut verdicts = Vec::new();
+    for event in load_events(path)? {
+        match event {
+            Event::Verdict(verdict) | Event::OldVerdict(verdict) => verdicts.push(verdict),
+            Event::Broken(broken) => warn_broken(path, &broken),
+            Event::Outcome(_) | Event::OldOutcome(_) => {}
+        }
+    }
+    Ok(verdicts)
 }
 
-/// Load all recorded outcomes from `path`, in file order.
+/// Load the recorded outcomes from `path`, in file order. Broken lines and outcomes of the old
+/// form are named on standard error; [`load_events`] hands them to the caller.
 pub fn load_outcomes(path: &Path) -> Result<Vec<OutcomeEvent>> {
-    let outcomes = load_events(path)?
-        .into_iter()
-        .filter_map(|event| match event {
-            Event::Outcome(outcome) => Some(outcome),
-            Event::Verdict(_) => None,
-        });
-    Ok(outcomes.collect())
+    let mut outcomes = Vec::new();
+    for event in load_events(path)? {
+        match event {
+            Event::Outcome(outcome) => outcomes.push(outcome),
+            Event::Broken(broken) => warn_broken(path, &broken),
+            Event::OldOutcome(old) => eprintln!(
+                "warning: {}: an outcome from before the three ids is left out (request {:?})",
+                path.display(),
+                old.request_id.unwrap_or_default()
+            ),
+            Event::Verdict(_) | Event::OldVerdict(_) => {}
+        }
+    }
+    Ok(outcomes)
+}
+
+fn warn_broken(path: &Path, broken: &BrokenLine) {
+    eprintln!(
+        "warning: {}: line {} is not read: {}",
+        path.display(),
+        broken.line,
+        broken.reason
+    );
 }
 
 /// The events and the length of an unfinished last line, which is not among them. The caller
@@ -413,8 +464,12 @@ fn read_events(path: &Path) -> Result<(Vec<Event>, usize)> {
         if line.trim_ascii().is_empty() {
             continue;
         }
-        let event = parse_bytes(line).with_context(|| format!("{}:{}", path.display(), idx + 1))?;
-        out.push(event);
+        out.push(parse_bytes(line).unwrap_or_else(|err| {
+            Event::Broken(BrokenLine {
+                line: idx + 1,
+                reason: format!("{err:#}"),
+            })
+        }));
     }
     Ok((out, unfinished))
 }
@@ -446,11 +501,14 @@ fn parse_line(line: &str) -> Result<Event> {
             let verdict: VerdictEvent =
                 serde_json::from_value(value).context("malformed verdict line")?;
             verdict.check_readable()?;
-            Ok(Event::Verdict(verdict))
+            let ids_missing = verdict.slice_id.is_none() || verdict.request_id.is_none();
+            Ok(if verdict.order_id.is_some() && ids_missing {
+                Event::OldVerdict(verdict)
+            } else {
+                Event::Verdict(verdict)
+            })
         }
-        Some(kind) if kind == outcome::OUTCOME_EVENT => {
-            OutcomeEvent::from_report(line).map(Event::Outcome)
-        }
+        Some(kind) if kind == outcome::OUTCOME_EVENT => outcome::read_line(value),
         Some(kind) => bail!("unknown event kind {kind}"),
     }
 }
@@ -571,8 +629,8 @@ fn set_aside(path: &Path, journal: &File, keep: u64, unfinished: &[u8]) -> Resul
 /// Append one line and fsync; on failure the journal keeps its old length. The caller holds
 /// the exclusive lock.
 ///
-/// An unterminated last line is settled first: a torn write is set aside, a whole record is
-/// completed with its newline, and a whole value this crate refuses stops the append.
+/// An unterminated last line is settled first: a torn write is set aside, a whole value is
+/// completed with its newline, whether or not this crate can read it.
 fn append_line(path: &Path, line: &str) -> Result<()> {
     let mut file = OpenOptions::new()
         .create(true)
@@ -590,10 +648,6 @@ fn append_line(path: &Path, line: &str) -> Result<()> {
         len = whole.len() as u64;
         set_aside(path, &file, len, tail)?;
     } else if !tail.is_empty() {
-        if !tail.trim_ascii().is_empty() {
-            parse_bytes(tail)
-                .with_context(|| format!("{}: the last line is refused", path.display()))?;
-        }
         out.push(b'\n');
     }
     out.extend_from_slice(line.as_bytes());

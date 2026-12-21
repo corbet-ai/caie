@@ -177,6 +177,30 @@ fn a_disagreement_is_shown_and_another_slice_is_named() {
 }
 
 #[test]
+fn old_and_broken_lines_are_listed_not_fatal() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("events.jsonl"),
+        "{\"order_id\":\"o-1\",\"verdict\":\"LAND\",\"ts\":1}\n\
+         not json\n\
+         {\"event\":\"outcome\",\"version\":1,\"request_id\":\"r\",\"not_landed_reason\":\"x\"}\n",
+    )
+    .unwrap();
+    let table = ok(dir.path(), &["list", "--events", "events.jsonl"], "");
+    let kinds: Vec<&str> = table
+        .lines()
+        .map(|line| line.split('\t').next().unwrap())
+        .collect();
+    assert_eq!(kinds, ["old-verdict", "broken", "old-outcome"], "{table}");
+    assert!(table.contains("line 2"), "{table}");
+
+    let rows = listed(dir.path(), &[]);
+    assert_eq!(rows[0]["old_form"], true);
+    assert_eq!(rows[1]["broken_line"], 2);
+    assert_eq!(rows[2]["old_form"], true);
+}
+
+#[test]
 fn refusals_write_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let verdict = ["verdict", "LAND", "--by", "r", "--events", "events.jsonl"];

@@ -107,7 +107,7 @@ fn reports_that_do_not_say_how_the_attempt_ended_are_refused() {
 }
 
 #[test]
-fn an_unknown_event_kind_is_refused() {
+fn an_unknown_event_kind_is_named() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("events.jsonl");
     std::fs::write(
@@ -115,10 +115,11 @@ fn an_unknown_event_kind_is_refused() {
         "{\"event\":\"rumour\",\"order_id\":\"o-1\",\"verdict\":\"LAND\",\"ts\":1}\n",
     )
     .unwrap();
-    let refused = format!("{:#}", load_verdicts(&path).unwrap_err());
+    assert!(load_verdicts(&path).unwrap().is_empty());
+    let read = load_events(&path).unwrap();
     assert!(
-        refused.contains("events.jsonl:1") && refused.contains("rumour"),
-        "{refused}"
+        matches!(&read[..], [Event::Broken(b)] if b.line == 1 && b.reason.contains("rumour")),
+        "{read:?}"
     );
 }
 

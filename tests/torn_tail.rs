@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use caie::{
-    OutcomeEvent, VerdictEvent, append_verdict, load_events, load_verdicts, record_outcome,
+    Event, OutcomeEvent, VerdictEvent, append_verdict, load_events, load_verdicts, record_outcome,
 };
 
 const GOOD: &str = "{\"order_id\":\"o-0\",\"verdict\":\"LAND\",\"ts\":1}\n";
@@ -101,21 +101,29 @@ fn a_whole_line_that_is_refused_is_never_cut() {
         let dir = tempfile::tempdir().unwrap();
         let bytes = [GOOD, tail].concat();
         let path = journal(dir.path(), bytes.as_bytes());
-        assert!(load_events(&path).is_err(), "{tail}");
-        assert!(append_verdict(&path, &next()).is_err(), "{tail}");
-        assert!(record_outcome(&path, &outcome(), 3).is_err(), "{tail}");
-        assert_eq!(std::fs::read(&path).unwrap(), bytes.as_bytes(), "{tail}");
+        let read = load_events(&path).unwrap();
+        assert!(
+            matches!(&read[1], Event::Broken(b) if b.line == 2),
+            "{tail}"
+        );
+
+        append_verdict(&path, &next()).unwrap();
+        record_outcome(&path, &outcome(), 3).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with(&(bytes + "\n")), "{text:?}");
         assert!(!dir.path().join("events.jsonl.torn").exists(), "{tail}");
     }
 }
 
 #[test]
-fn a_broken_line_that_ends_in_a_newline_stays_an_error() {
+fn a_broken_line_that_ends_in_a_newline_is_named_not_skipped() {
     let dir = tempfile::tempdir().unwrap();
     let bytes = [GOOD, "{\"order_id\":\n"].concat();
     let path = journal(dir.path(), bytes.as_bytes());
-    let refused = load_events(&path).unwrap_err().to_string();
-    assert!(refused.contains("events.jsonl:2"), "{refused}");
-    assert!(record_outcome(&path, &outcome(), 3).is_err());
-    assert_eq!(std::fs::read(&path).unwrap(), bytes.as_bytes());
+    let read = load_events(&path).unwrap();
+    assert!(
+        matches!(&read[1], Event::Broken(b) if b.line == 2),
+        "{read:?}"
+    );
+    assert_eq!(read.len(), 2);
 }

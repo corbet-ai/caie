@@ -1,6 +1,8 @@
 //! Verdicts bound to the commits they reviewed, beside older records that are not.
 
-use caie::{Recorded, VerdictEvent, append_verdict, load_bound_verdicts, load_verdicts};
+use caie::{
+    Event, Recorded, VerdictEvent, append_verdict, load_bound_verdicts, load_events, load_verdicts,
+};
 
 const BASE: &str = "1111111111111111111111111111111111111111";
 const TIP: &str = "2222222222222222222222222222222222222222";
@@ -108,8 +110,12 @@ fn unknown_fields_are_kept_and_an_unknown_version_is_refused() {
         "{\"order_id\":\"o-1\",\"verdict\":\"LAND\",\"ts\":1,\"version\":2}\n",
     )
     .unwrap();
-    let refused = format!("{:#}", load_verdicts(&path).unwrap_err());
-    assert!(refused.contains("version 2"), "{refused}");
+    assert!(load_verdicts(&path).unwrap().is_empty());
+    let read = load_events(&path).unwrap();
+    assert!(
+        matches!(&read[..], [Event::Broken(b)] if b.reason.contains("version 2")),
+        "{read:?}"
+    );
 }
 
 #[test]

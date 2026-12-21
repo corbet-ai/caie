@@ -9,7 +9,7 @@ use caie::{
     Event, OutcomeEvent, Recorded, VerdictEvent, append_verdict, load_events, record_outcome,
 };
 use clap::{Parser, Subcommand};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Reviewer verdicts and attempt outcomes of one events journal.
 #[derive(Parser)]
@@ -131,7 +131,7 @@ fn main() -> Result<()> {
         } => {
             let mut listed = load_events(&events)?;
             if bound {
-                listed.retain(|event| matches!(event, Event::Verdict(v) if v.is_bound()));
+                listed.retain(|event| event.verdict().is_some_and(VerdictEvent::is_bound));
             }
             if json {
                 let rows = listed.iter().map(row).collect::<Result<Vec<_>>>()?;
@@ -177,27 +177,33 @@ fn commits(verdict: &VerdictEvent) -> String {
 
 fn row(event: &Event) -> Result<Value> {
     Ok(match event {
-        Event::Verdict(verdict) => {
-            let mut row = serde_json::to_value(verdict)?;
-            row["bound"] = verdict.is_bound().into();
+        Event::Verdict(verdict) => verdict_row(verdict)?,
+        Event::OldVerdict(verdict) => {
+            let mut row = verdict_row(verdict)?;
+            row["old_form"] = true.into();
             row
         }
         Event::Outcome(outcome) => serde_json::to_value(outcome)?,
+        Event::OldOutcome(old) => {
+            let mut row = Value::Object(old.fields.clone());
+            row["old_form"] = true.into();
+            row
+        }
+        Event::Broken(broken) => json!({"broken_line": broken.line, "reason": broken.reason}),
     })
+}
+
+fn verdict_row(verdict: &VerdictEvent) -> Result<Value> {
+    let mut row = serde_json::to_value(verdict)?;
+    row["bound"] = verdict.is_bound().into();
+    Ok(row)
 }
 
 /// One tab-separated line per event; control characters in a value cannot break it.
 fn line(event: &Event) -> String {
     let cells = match event {
-        Event::Verdict(v) => vec![
-            "verdict".to_owned(),
-            v.ts.to_string(),
-            v.order_id.clone().unwrap_or_else(|| "-".to_owned()),
-            v.slice_id.clone().unwrap_or_else(|| "-".to_owned()),
-            v.verdict.clone(),
-            v.by.clone(),
-            commits(v),
-        ],
+        Event::Verdict(v) => verdict_cells("verdict", v),
+        Event::OldVerdict(v) => verdict_cells("old-verdict", v),
         Event::Outcome(o) => {
             let mut cells = vec![
                 "outcome".to_owned(),
@@ -205,22 +211,53 @@ fn line(event: &Event) -> String {
                 o.order_id.clone(),
                 o.slice_id.clone(),
                 o.request_id.clone(),
-                match (&o.landed_commit, &o.not_landed_reason) {
-                    (Some(commit), _) => format!("landed {commit}"),
-                    (None, reason) => {
-                        format!("never landed: {}", reason.as_deref().unwrap_or(""))
-                    }
-                },
+                end(o.landed_commit.as_deref(), o.not_landed_reason.as_deref()),
             ];
             if o.disagreement {
                 cells.push("verdicts disagree".to_owned());
             }
             cells
         }
+        Event::OldOutcome(o) => vec![
+            "old-outcome".to_owned(),
+            o.fields.get("ts").map(Value::to_string).unwrap_or_default(),
+            id(o.order_id.as_deref()),
+            id(o.slice_id.as_deref()),
+            id(o.request_id.as_deref()),
+            end(o.landed_commit.as_deref(), o.not_landed_reason.as_deref()),
+        ],
+        Event::Broken(broken) => vec![
+            "broken".to_owned(),
+            format!("line {}", broken.line),
+            broken.reason.clone(),
+        ],
     };
     cells
         .iter()
         .map(|cell| cell.replace(char::is_control, " "))
         .collect::<Vec<_>>()
         .join("\t")
+}
+
+fn verdict_cells(kind: &str, v: &VerdictEvent) -> Vec<String> {
+    vec![
+        kind.to_owned(),
+        v.ts.to_string(),
+        id(v.order_id.as_deref()),
+        id(v.slice_id.as_deref()),
+        v.verdict.clone(),
+        v.by.clone(),
+        commits(v),
+    ]
+}
+
+fn id(value: Option<&str>) -> String {
+    value.unwrap_or("-").to_owned()
+}
+
+fn end(landed_commit: Option<&str>, not_landed_reason: Option<&str>) -> String {
+    match landed_commit {
+        Some(commit) => format!("landed {commit}"),
+        None => format!("never landed: {}", not_landed_reason.unwrap_or("")),
+    }
 }

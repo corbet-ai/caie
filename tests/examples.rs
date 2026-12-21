@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use caie::{
-    OutcomeEvent, VerdictEvent, append_verdict, load_outcomes, load_verdicts, record_outcome,
+    Event, OutcomeEvent, VerdictEvent, append_verdict, load_events, load_outcomes, load_verdicts,
+    record_outcome,
 };
 use serde_json::Value;
 
@@ -130,9 +131,7 @@ fn invalid_outcomes_fail_schema_and_reader() {
         let text = file(name);
         let example: Value = serde_json::from_str(&text).unwrap();
         assert!(!schema.is_valid(&example), "{name}");
-        assert!(
-            load_outcomes(&journal(dir.path(), &text)).is_err(),
-            "{name}"
-        );
+        let read = load_events(&journal(dir.path(), &text)).unwrap();
+        assert!(matches!(&read[..], [Event::Broken(_)]), "{name}: {read:?}");
     }
 }

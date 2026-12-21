@@ -37,6 +37,27 @@ other than `1` is refused. Whoever decides about a commit asks for bound
 verdicts only (`load_bound_verdicts`) and compares `base` and `tip` with the
 commit in hand.
 
+The outcome of an attempt is the factory's report, and nothing else: this crate
+never derives one (a `LAND` verdict is not a landing). A report is JSON with
+`version` (`1`), `order_id`, `slice_id`, `request_id`, either `landed_commit` or
+`not_landed_reason`, and, where the attempt got that far, `review` (`verdict`,
+`base`, `tip`) and `check` (`green` or `red`). Unknown fields are kept; an
+unknown version is refused, and so is a `landed_commit` beside a `FIX` review or
+a red check. The shape is `schemas/outcome-event.schema.json`.
+
+## Output
+
+One JSON line per event appended to a file and fsynced (`append_verdict`,
+`record_outcome`), with `by` omitted when empty. Writers take an exclusive lock
+on `<file>.lock` and readers a shared one, so several processes may share one
+file.
+
+A last line without its newline that is not a whole JSON value was never
+acknowledged: readers ignore it, the next writer moves it to `<journal>.torn`,
+and both warn on standard error. A whole value without its newline is read and
+the next writer completes it. An append that fails leaves the journal as it was.
+A symlinked journal is locked and written where it points.
+
 A verdict with a `request_id` is recorded once: the same request, session,
 `base`, `tip` and verdict again writes nothing (`ts` is not compared), and the
 other verdict for them is refused, as is another `order_id`, `slice_id` or `maker`.
@@ -58,7 +79,21 @@ outcomes and verdicts are in two files, join the events and call
 `mark_disagreements`. Nothing between two messages refuses a landing; a report
 that contradicts itself is refused.
 
-`load_verdicts`, `load_outcomes` and `load_events` read one kind or both.
+## Reading
+
+No line fails a whole read. `load_events` returns each line as one of:
+
+| Event | Line |
+|---|---|
+| `Verdict`, `Outcome` | current form |
+| `OldVerdict` | names an order without `slice_id` or `request_id` |
+| `OldOutcome` | lacks one of the three ids and meets every other rule; carries the whole line |
+| `Broken` | cannot be read: its number (from 1) and the reason |
+
+The caller decides what to count. `load_verdicts` (old form too),
+`load_outcomes` (current form) and `load_bound_verdicts` read one kind and name
+what they leave out unread on standard error. A broken line blocks no writer
+either: it is kept, and new lines follow it.
 
 ## Command
 

@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::{check_commit_id, check_request_id, check_verdict};
+use crate::{Event, check_commit_id, check_request_id, check_verdict};
 
 /// The only report version this crate reads; any other is refused.
 pub const OUTCOME_VERSION: u32 = 1;
@@ -69,10 +69,55 @@ fn outcome_event() -> String {
     OUTCOME_EVENT.to_owned()
 }
 
+/// An outcome line from before the three ids, with what it has.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OldOutcome {
+    pub order_id: Option<String>,
+    pub slice_id: Option<String>,
+    pub request_id: Option<String>,
+    pub landed_commit: Option<String>,
+    pub not_landed_reason: Option<String>,
+    /// The whole line.
+    pub fields: Map<String, Value>,
+}
+
+/// One outcome line of a journal. Without all three ids it is the old form, which meets every
+/// other rule of an outcome.
+pub(crate) fn read_line(value: Value) -> Result<Event> {
+    let Value::Object(fields) = value else {
+        bail!("an outcome line is a JSON object");
+    };
+    let missing: Vec<&str> = ["order_id", "slice_id", "request_id"]
+        .into_iter()
+        .filter(|id| fields.get(*id).is_none_or(Value::is_null))
+        .collect();
+    if missing.is_empty() {
+        return OutcomeEvent::from_value(Value::Object(fields)).map(Event::Outcome);
+    }
+    let mut complete = fields.clone();
+    for id in missing {
+        complete.insert(id.to_owned(), "absent".into());
+    }
+    let checked = OutcomeEvent::from_value(Value::Object(complete))?;
+    let text = |name: &str| fields.get(name).and_then(Value::as_str).map(str::to_owned);
+    Ok(Event::OldOutcome(OldOutcome {
+        order_id: text("order_id"),
+        slice_id: text("slice_id"),
+        request_id: text("request_id"),
+        landed_commit: checked.landed_commit,
+        not_landed_reason: checked.not_landed_reason,
+        fields,
+    }))
+}
+
 impl OutcomeEvent {
     /// Read a report of the factory (or a line recorded from one).
     pub fn from_report(text: &str) -> Result<Self> {
         let value: Value = serde_json::from_str(text).context("outcome report is not JSON")?;
+        Self::from_value(value)
+    }
+
+    fn from_value(value: Value) -> Result<Self> {
         // The version comes first: another version may mean other shapes for the same names.
         let version = value.get("version");
         if version.and_then(Value::as_u64) != Some(u64::from(OUTCOME_VERSION)) {
