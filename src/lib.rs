@@ -113,11 +113,42 @@ fn check_commit_id(field: &str, id: &str) -> Result<()> {
 
 /// Append one verdict event as a JSON line (under the journal's exclusive lock, fsynced,
 /// creating parent directories).
-pub fn append_verdict(path: &Path, event: &VerdictEvent) -> Result<()> {
+///
+/// A verdict with a `request_id` is recorded once: the same request, session, commits and
+/// verdict again (at any `ts`) writes nothing, the other verdict for them is refused. Another
+/// session is a second review and is kept.
+pub fn append_verdict(path: &Path, event: &VerdictEvent) -> Result<Recorded> {
     event.validate()?;
     let line = serde_json::to_string(event)?;
     let _lock = lock_exclusive(path)?;
-    append_line(path, &line)
+    if let Some(request) = &event.request_id {
+        let mut recorded = false;
+        for known in read_events(path)? {
+            let Event::Verdict(known) = known else {
+                continue;
+            };
+            if known.request_id != event.request_id
+                || known.session_id != event.session_id
+                || known.base != event.base
+                || known.tip != event.tip
+            {
+                continue;
+            }
+            if known.verdict != event.verdict {
+                bail!(
+                    "this review of request {request:?} is already recorded as {} in {}",
+                    known.verdict,
+                    path.display()
+                );
+            }
+            recorded = true;
+        }
+        if recorded {
+            return Ok(Recorded::AlreadyRecorded);
+        }
+    }
+    append_line(path, &line)?;
+    Ok(Recorded::Appended)
 }
 
 /// One line of the journal.
@@ -127,7 +158,7 @@ pub enum Event {
     Outcome(OutcomeEvent),
 }
 
-/// Whether [`record_outcome`] wrote a line.
+/// Whether [`append_verdict`] or [`record_outcome`] wrote a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recorded {
     Appended,

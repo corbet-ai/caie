@@ -40,6 +40,11 @@ with `by` omitted when empty; all verdicts loaded back (`load_verdicts`).
 Writers take an exclusive lock on `<file>.lock` and readers a shared one, so
 several processes may share one file.
 
+A verdict with a `request_id` is recorded once: the same request, session,
+`base`, `tip` and verdict again writes nothing (`ts` is not compared), and the
+other verdict for them is refused. Another session on the same request is a
+second review and is kept. Verdicts without `request_id` are all appended.
+
 A recorded outcome (`record_outcome`) is the report plus `"event": "outcome"`
 and `ts`; a line without `event` is a verdict. There is one outcome per
 `request_id`: the same report again writes nothing, a different one is refused.

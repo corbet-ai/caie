@@ -1,6 +1,6 @@
 //! Verdicts bound to the commits they reviewed, beside older records that are not.
 
-use caie::{VerdictEvent, append_verdict, load_bound_verdicts, load_verdicts};
+use caie::{Recorded, VerdictEvent, append_verdict, load_bound_verdicts, load_verdicts};
 
 const BASE: &str = "1111111111111111111111111111111111111111";
 const TIP: &str = "2222222222222222222222222222222222222222";
@@ -68,4 +68,56 @@ fn sha256_commit_ids_are_exact_too() {
     event.base = Some("a".repeat(64));
     event.tip = Some("b".repeat(64));
     event.validate().unwrap();
+}
+
+#[test]
+fn one_review_is_recorded_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    let first = append_verdict(&path, &bound("o-1", "LAND", 1)).unwrap();
+    let again = append_verdict(&path, &bound("o-1", "LAND", 9)).unwrap();
+    assert_eq!(
+        (first, again),
+        (Recorded::Appended, Recorded::AlreadyRecorded)
+    );
+
+    let refused = append_verdict(&path, &bound("o-1", "FIX", 10))
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("already recorded as LAND"), "{refused}");
+    assert_eq!(load_verdicts(&path).unwrap().len(), 1);
+
+    let mut second_reviewer = bound("o-1", "FIX", 11);
+    second_reviewer.session_id = Some("session-8".into());
+    assert_eq!(
+        append_verdict(&path, &second_reviewer).unwrap(),
+        Recorded::Appended
+    );
+    assert_eq!(load_verdicts(&path).unwrap().len(), 2);
+}
+
+#[test]
+fn verdicts_without_a_request_append_as_before() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    let event = VerdictEvent::new("o-1", "LAND", "rev-a", 1).unwrap();
+    append_verdict(&path, &event).unwrap();
+    append_verdict(&path, &event).unwrap();
+    assert_eq!(load_verdicts(&path).unwrap().len(), 2);
+}
+
+#[test]
+fn writers_racing_on_one_review_record_it_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    let writers: Vec<_> = (0..8)
+        .map(|now| {
+            let path = path.clone();
+            std::thread::spawn(move || append_verdict(&path, &bound("o-1", "LAND", now)).unwrap())
+        })
+        .collect();
+    for writer in writers {
+        writer.join().unwrap();
+    }
+    assert_eq!(load_verdicts(&path).unwrap().len(), 1);
 }

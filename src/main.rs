@@ -90,10 +90,13 @@ fn main() -> Result<()> {
                 request_id,
                 ..VerdictEvent::new(&order_id, &verdict, &by, now()?)?
             };
-            append_verdict(&events, &event)?;
+            let again = match append_verdict(&events, &event)? {
+                Recorded::Appended => "",
+                Recorded::AlreadyRecorded => " already recorded",
+            };
             writeln!(
                 out,
-                "verdict {verdict} for order {order_id} by {by} ({})",
+                "verdict {verdict} for order {order_id} by {by} ({}){again}",
                 commits(&event)
             )?;
         }
