@@ -1,0 +1,18 @@
+schema = 1
+project = "caie"
+
+[render]
+render_schema = 3
+
+# Formatting, Clippy with warnings denied, and the tests (append/load round-trip,
+# bad-verdict rejection, missing-file behaviour). No network, no secret, no clock
+# beyond the timestamps handed in by the caller.
+[checks.test]
+kind = "cargo"
+
+[jobs.verify]
+scheduler = "forgejo"
+runs_on = "linux"
+checks = ["test"]
+workflow = "ci"
+command = ["ccid:run-declared-checks"]

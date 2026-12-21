@@ -7,6 +7,8 @@
 Events: the events of the `cai` family — reviewer verdicts (`LAND`/`FIX`) per
 order, appended as JSON lines and joined by `cai report`.
 
+CI is declared in `.ci/ccid.toml` and rendered to `.forgejo/workflows/ci.yml`.
+
 ## Input
 
 One verdict (`VerdictEvent`): order id (`order_id`), verdict (`LAND` or
