@@ -205,15 +205,16 @@ fn check_request_id(id: &str) -> Result<()> {
 /// Append one verdict event as a JSON line (under the journal's exclusive lock, fsynced,
 /// creating parent directories).
 ///
-/// A verdict with a `request_id` is recorded once: the same request, session, commits and
-/// verdict again (at any `ts`) writes nothing, the other verdict for them is refused. Another
-/// session is a second review and is kept.
+/// A bound verdict is recorded once: the same request, session, commits and verdict again (at
+/// any `ts`) writes nothing, the other verdict for them is refused. Another session is a
+/// second review and is kept. Unbound verdicts are all appended.
 pub fn append_verdict(path: &Path, event: &VerdictEvent) -> Result<Recorded> {
     event.validate()?;
     let line = serde_json::to_string(event)?;
     let path = &resolve(path);
     let _lock = lock_exclusive(path)?;
-    if let Some(request) = &event.request_id {
+    // A new verdict with a session is a bound one; without it nothing tells two reviews apart.
+    if let (Some(request), Some(_)) = (&event.request_id, &event.session_id) {
         let mut recorded = false;
         let (events, _) = read_events(path)?;
         for known in events.iter().filter_map(Event::verdict) {

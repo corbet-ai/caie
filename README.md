@@ -58,11 +58,11 @@ and both warn on standard error. A whole value without its newline is read and
 the next writer completes it. An append that fails leaves the journal as it was.
 A symlinked journal is locked and written where it points.
 
-A verdict with a `request_id` is recorded once: the same request, session,
+A bound verdict is recorded once: the same request, session,
 `base`, `tip` and verdict again writes nothing (`ts` is not compared), and the
 other verdict for them is refused, as is another `order_id`, `slice_id` or `maker`.
-Another session on the same request is a second review and is kept. Verdicts
-without `request_id` are all appended.
+Another session on the same request is a second review and is kept. Unbound
+verdicts are all appended.
 
 A recorded outcome (`record_outcome`) is the report plus `"event": "outcome"`
 and `ts`; a line without `event` is a verdict. The same report again writes

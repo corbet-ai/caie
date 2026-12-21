@@ -242,3 +242,21 @@ fn a_recorded_review_keeps_its_maker() {
     assert!(refused.contains("another maker"), "{refused}");
     assert_eq!(load_verdicts(&path).unwrap().len(), 1);
 }
+
+/// Without a session two reviews of one attempt cannot be told apart, so neither is taken for
+/// a repeat of the other.
+#[test]
+fn unbound_job_verdicts_are_all_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    for (by, verdict) in [("rev-a", "LAND"), ("rev-b", "LAND"), ("rev-b", "FIX")] {
+        let event = VerdictEvent {
+            order_id: Some("o-1".into()),
+            slice_id: Some("sl-1".into()),
+            request_id: Some("req-1".into()),
+            ..VerdictEvent::new(verdict, by, 1).unwrap()
+        };
+        assert_eq!(append_verdict(&path, &event).unwrap(), Recorded::Appended);
+    }
+    assert_eq!(load_verdicts(&path).unwrap().len(), 3);
+}
