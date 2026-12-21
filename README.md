@@ -57,6 +57,8 @@ second review and is kept. Verdicts without `request_id` are all appended.
 A recorded outcome (`record_outcome`) is the report plus `"event": "outcome"`
 and `ts`; a line without `event` is a verdict. There is one outcome per
 `request_id`: the same report again writes nothing, a different one is refused.
+So is a report that contradicts the latest bound verdict the file holds for that
+request: landed against a `FIX`, or another verdict on the same commits.
 `load_verdicts`, `load_outcomes` and `load_events` read one kind or both.
 
 ## Command

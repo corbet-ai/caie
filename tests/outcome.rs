@@ -154,3 +154,53 @@ fn a_landing_against_its_own_review_or_check_is_refused_and_takes_no_place() {
     record_outcome(&path, &report(&not_landed), 1).unwrap();
     assert_eq!(load_outcomes(&path).unwrap().len(), 1);
 }
+
+const BASE: &str = "1111111111111111111111111111111111111111";
+const TIP: &str = "2222222222222222222222222222222222222222";
+
+fn bound(request: &str, verdict: &str, session: &str, ts: u64) -> VerdictEvent {
+    VerdictEvent {
+        base: Some(BASE.into()),
+        tip: Some(TIP.into()),
+        maker: Some("maker-b".into()),
+        session_id: Some(session.into()),
+        request_id: Some(request.into()),
+        ..VerdictEvent::new("o-1", verdict, "rev-a", ts).unwrap()
+    }
+}
+
+fn reviewed(end: &str, verdict: &str) -> OutcomeEvent {
+    report(&format!(
+        r#"{{"version":1,"request_id":"req-1",{end},"review":{{"verdict":"{verdict}","base":"{BASE}","tip":"{TIP}"}}}}"#
+    ))
+}
+
+const LANDED: &str = r#""landed_commit":"3333333333333333333333333333333333333333""#;
+const NOT_LANDED: &str = r#""not_landed_reason":"red check""#;
+
+#[test]
+fn an_outcome_against_the_recorded_verdict_is_refused_with_the_reason() {
+    for (recorded, outcome, reason) in [
+        ("FIX", reviewed(LANDED, "LAND"), "it says landed"),
+        ("LAND", reviewed(NOT_LANDED, "FIX"), "its review says FIX"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        append_verdict(&path, &bound("req-1", recorded, "s-1", 1)).unwrap();
+        let refused = record_outcome(&path, &outcome, 2).unwrap_err().to_string();
+        assert!(refused.contains(reason), "{refused}");
+        assert!(load_outcomes(&path).unwrap().is_empty());
+        // The request's place is still free for the report that agrees.
+        record_outcome(&path, &reviewed(NOT_LANDED, recorded), 3).unwrap();
+    }
+}
+
+#[test]
+fn the_latest_bound_verdict_of_the_same_request_is_the_one_that_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    append_verdict(&path, &bound("req-1", "FIX", "s-1", 1)).unwrap();
+    append_verdict(&path, &bound("req-1", "LAND", "s-2", 2)).unwrap();
+    append_verdict(&path, &bound("req-2", "FIX", "s-1", 3)).unwrap();
+    record_outcome(&path, &reviewed(LANDED, "LAND"), 4).unwrap();
+}

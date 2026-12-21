@@ -222,11 +222,13 @@ pub enum Recorded {
 }
 
 /// Record the factory's final outcome of an attempt, one per `request_id`: the same report
-/// again writes nothing, a different one is refused. `now` stamps a report that has no `ts`.
+/// again writes nothing, a different one is refused, and so is one that contradicts the
+/// bound verdict this journal holds for the request. `now` stamps a report that has no `ts`.
 pub fn record_outcome(path: &Path, outcome: &OutcomeEvent, now: u64) -> Result<Recorded> {
     outcome.validate()?;
     let _lock = lock_exclusive(path)?;
-    for event in read_events(path)? {
+    let events = read_events(path)?;
+    for event in &events {
         let Event::Outcome(known) = event else {
             continue;
         };
@@ -237,7 +239,7 @@ pub fn record_outcome(path: &Path, outcome: &OutcomeEvent, now: u64) -> Result<R
             ts: known.ts,
             ..outcome.clone()
         };
-        if again != known {
+        if again != *known {
             bail!(
                 "request {:?} already has another outcome in {}",
                 outcome.request_id,
@@ -246,12 +248,44 @@ pub fn record_outcome(path: &Path, outcome: &OutcomeEvent, now: u64) -> Result<R
         }
         return Ok(Recorded::AlreadyRecorded);
     }
+    if let Some(reason) = contradiction(&events, outcome) {
+        bail!(
+            "the outcome of request {:?} contradicts {}: {reason}",
+            outcome.request_id,
+            path.display()
+        );
+    }
     let stamped = OutcomeEvent {
         ts: outcome.ts.or(Some(now)),
         ..outcome.clone()
     };
     append_line(path, &serde_json::to_string(&stamped)?)?;
     Ok(Recorded::Appended)
+}
+
+/// Why `outcome` cannot stand beside the journal's latest bound verdict on its request
+/// (max `ts`, ties by file order), if it cannot.
+fn contradiction(events: &[Event], outcome: &OutcomeEvent) -> Option<String> {
+    let verdict = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Verdict(verdict) => Some(verdict),
+            Event::Outcome(_) => None,
+        })
+        .filter(|v| v.is_bound() && v.request_id.as_deref() == Some(&outcome.request_id))
+        .max_by_key(|v| v.ts)?;
+    if outcome.landed_commit.is_some() && verdict.verdict == "FIX" {
+        return Some("it says landed, the recorded verdict is FIX".to_owned());
+    }
+    let review = outcome.review.as_ref()?;
+    let same_commits =
+        verdict.base.as_ref() == Some(&review.base) && verdict.tip.as_ref() == Some(&review.tip);
+    (same_commits && review.verdict != verdict.verdict).then(|| {
+        format!(
+            "its review says {}, the recorded verdict on the same commits is {}",
+            review.verdict, verdict.verdict
+        )
+    })
 }
 
 /// Load every event from `path`, in file order (empty when the file does not exist).
