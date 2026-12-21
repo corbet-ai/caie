@@ -8,6 +8,7 @@ Events: the events of the `cai` family — reviewer verdicts (`LAND`/`FIX`) per
 order, appended as JSON lines and joined by `cai report`.
 
 CI is declared in `.ci/ccid.toml` and rendered to `.forgejo/workflows/ci.yml`.
+Releases are declared in `.ci/release.toml` and cut on demand through `cidr` as a forge-only release (tag `caie-v<version>`, source archive `caie-<version>-src.tar.gz`, no external registry).
 
 ## Input
 

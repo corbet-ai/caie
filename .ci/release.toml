@@ -1,0 +1,9 @@
+schema = 1
+
+[[program]]
+name = "caie"
+kind = "library"
+version = "Cargo.toml"
+build = ["ccid", "check", "--repo", ".", "--check", "pack"]
+channels = []
+packages = [{ registry = "forge", file = "caie-{version}-src.tar.gz" }]
