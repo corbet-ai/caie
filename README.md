@@ -12,9 +12,17 @@ Releases are declared in `.ci/release.toml` and cut on demand through `cidr` as 
 
 ## Input
 
-One verdict (`VerdictEvent`): order id (`order_id`), verdict (`LAND` or
-`FIX`), reviewer (`by`, optional), and timestamp (`ts`), handed in by the
-caller.
+One verdict (`VerdictEvent`), handed in by the caller: order id (`order_id`),
+verdict (`LAND` or `FIX`), reviewer (`by`, optional) and timestamp (`ts`). Also
+optional: the reviewed commits (`base` and `tip`), the reviewer's `maker` and
+`session_id`, and the `request_id` of the attempt. The shape is
+`schemas/verdict-event.schema.json`; `examples/` holds one line of each kind.
+
+`base` and `tip` are full commit ids and come together. A verdict with them is
+*bound* to that change; one without them (every record written before them) is
+read as before and is not bound (`VerdictEvent::is_bound`). Whoever decides
+about a commit asks for bound verdicts only (`load_bound_verdicts`) and compares
+`base` and `tip` with the commit in hand.
 
 ## Output
 
@@ -35,8 +43,8 @@ and the file locks of the Rust standard library.
 
 ## Fixtures
 
-The round-trip unit test in `src/lib.rs` and the lock tests in
-`tests/journal_lock.rs`.
+`examples/` (checked against `schemas/` and the reader by `tests/examples.rs`),
+the round-trip unit test in `src/lib.rs`, and `tests/`.
 
 ## State
 

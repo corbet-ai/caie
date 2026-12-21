@@ -10,6 +10,9 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 /// A reviewer verdict on one order: `LAND` (accepted) or `FIX` (needs another round).
+///
+/// A verdict is *bound* when it names the commits it reviewed, `base` and `tip`. Records
+/// without them stay readable and are not bound: they say nothing about any commit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerdictEvent {
     pub order_id: String,
@@ -17,29 +20,95 @@ pub struct VerdictEvent {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub by: String,
     pub ts: u64,
+    /// Full id of the commit the reviewed change starts from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// Full id of the reviewed commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip: Option<String>,
+    /// Maker of the model that reviewed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maker: Option<String>,
+    /// Session that reviewed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// The request (one attempt) this review belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
 }
 
 impl VerdictEvent {
+    /// A verdict that is not bound to a commit; set the other fields to bind it.
     pub fn new(order_id: &str, verdict: &str, by: &str, ts: u64) -> Result<Self> {
-        if order_id.trim().is_empty() {
-            bail!("verdict order id must not be empty");
-        }
-        if verdict != "LAND" && verdict != "FIX" {
-            bail!("verdict must be LAND or FIX, got {verdict:?}");
-        }
-        Ok(Self {
+        let event = Self {
             order_id: order_id.to_owned(),
             verdict: verdict.to_owned(),
             by: by.to_owned(),
             ts,
-        })
+            base: None,
+            tip: None,
+            maker: None,
+            session_id: None,
+            request_id: None,
+        };
+        event.validate()?;
+        Ok(event)
     }
+
+    /// Whether the verdict names the exact commits it reviewed.
+    pub fn is_bound(&self) -> bool {
+        self.base.is_some() && self.tip.is_some()
+    }
+
+    /// The rules every written and read verdict meets.
+    pub fn validate(&self) -> Result<()> {
+        if self.order_id.trim().is_empty() {
+            bail!("verdict order id must not be empty");
+        }
+        check_verdict(&self.verdict)?;
+        match (&self.base, &self.tip) {
+            (Some(base), Some(tip)) => {
+                check_commit_id("base", base)?;
+                check_commit_id("tip", tip)?;
+            }
+            (None, None) => {}
+            _ => bail!("a verdict names both base and tip, or neither"),
+        }
+        for (field, value) in [
+            ("maker", &self.maker),
+            ("session_id", &self.session_id),
+            ("request_id", &self.request_id),
+        ] {
+            if value.as_ref().is_some_and(|value| value.trim().is_empty()) {
+                bail!("verdict {field} must not be empty");
+            }
+        }
+        Ok(())
+    }
+}
+
+fn check_verdict(verdict: &str) -> Result<()> {
+    if verdict != "LAND" && verdict != "FIX" {
+        bail!("verdict must be LAND or FIX, got {verdict:?}");
+    }
+    Ok(())
+}
+
+/// Only a full object id names one exact commit: no abbreviation, no ref name.
+fn check_commit_id(field: &str, id: &str) -> Result<()> {
+    let hex = id
+        .bytes()
+        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    if !matches!(id.len(), 40 | 64) || !hex {
+        bail!("{field} must be a full commit id (40 or 64 lowercase hex digits), got {id:?}");
+    }
+    Ok(())
 }
 
 /// Append one verdict event as a JSON line (under the journal's exclusive lock, fsynced,
 /// creating parent directories).
 pub fn append_verdict(path: &Path, event: &VerdictEvent) -> Result<()> {
-    VerdictEvent::new(&event.order_id, &event.verdict, &event.by, event.ts)?;
+    event.validate()?;
     let line = serde_json::to_string(event)?;
     let _lock = lock_exclusive(path)?;
     append_line(path, &line)
@@ -57,10 +126,19 @@ pub fn load_verdicts(path: &Path) -> Result<Vec<VerdictEvent>> {
         }
         let event: VerdictEvent = serde_json::from_str(trimmed)
             .with_context(|| format!("{}:{}: malformed JSON line", path.display(), idx + 1))?;
-        VerdictEvent::new(&event.order_id, &event.verdict, &event.by, event.ts)?;
+        event
+            .validate()
+            .with_context(|| format!("{}:{}", path.display(), idx + 1))?;
         out.push(event);
     }
     Ok(out)
+}
+
+/// Load only the verdicts bound to a commit, in file order.
+pub fn load_bound_verdicts(path: &Path) -> Result<Vec<VerdictEvent>> {
+    let mut verdicts = load_verdicts(path)?;
+    verdicts.retain(VerdictEvent::is_bound);
+    Ok(verdicts)
 }
 
 fn lock_path(journal: &Path) -> PathBuf {

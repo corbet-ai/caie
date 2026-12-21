@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://corbet.ch/schemas/cai/verdict-event.schema.json",
+  "title": "caie VerdictEvent (events.jsonl line)",
+  "description": "A verdict is bound to a commit when it carries base and tip. A line without them stays readable but is not bound.",
+  "type": "object",
+  "required": [
+    "order_id",
+    "verdict",
+    "ts"
+  ],
+  "additionalProperties": false,
+  "dependentRequired": {
+    "base": ["tip"],
+    "tip": ["base"]
+  },
+  "properties": {
+    "order_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "LAND",
+        "FIX"
+      ]
+    },
+    "by": {
+      "type": "string"
+    },
+    "ts": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "base": {
+      "$ref": "#/$defs/commit_id"
+    },
+    "tip": {
+      "$ref": "#/$defs/commit_id"
+    },
+    "maker": {
+      "type": "string",
+      "minLength": 1
+    },
+    "session_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1
+    }
+  },
+  "$defs": {
+    "commit_id": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+    }
+  }
+}
