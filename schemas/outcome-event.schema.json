@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://corbet.ch/schemas/cai/outcome-event.schema.json",
+  "title": "caie OutcomeEvent: the final outcome of one attempt",
+  "description": "The factory's report, and the events.jsonl line recorded from it, which also carries event and ts. Unknown fields are kept; an unknown version is refused.",
+  "type": "object",
+  "required": [
+    "version",
+    "request_id"
+  ],
+  "oneOf": [
+    {
+      "required": ["landed_commit"]
+    },
+    {
+      "required": ["not_landed_reason"]
+    }
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "event": {
+      "const": "outcome"
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "review": {
+      "type": "object",
+      "required": [
+        "verdict",
+        "base",
+        "tip"
+      ],
+      "properties": {
+        "verdict": {
+          "type": "string",
+          "enum": [
+            "LAND",
+            "FIX"
+          ]
+        },
+        "base": {
+          "$ref": "#/$defs/commit_id"
+        },
+        "tip": {
+          "$ref": "#/$defs/commit_id"
+        }
+      }
+    },
+    "check": {
+      "type": "string",
+      "enum": [
+        "green",
+        "red"
+      ]
+    },
+    "landed_commit": {
+      "$ref": "#/$defs/commit_id"
+    },
+    "not_landed_reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "ts": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "$defs": {
+    "commit_id": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+    }
+  }
+}

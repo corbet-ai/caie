@@ -4,8 +4,9 @@
 **Security and dependencies:** watched by Renovate (with OSV vulnerability alerts); an update is merged only when its tests pass. See the [security policy](SECURITY.md).
 <!-- ccid:security:end -->
 
-Events: the events of the `cai` family — reviewer verdicts (`LAND`/`FIX`) per
-order, appended as JSON lines and joined by `cai report`.
+Events: the events of the `cai` family, appended as JSON lines: reviewer
+verdicts (`LAND`/`FIX`) per order, joined by `cai report`, and the final outcome
+of each attempt as the factory reports it.
 
 CI is declared in `.ci/ccid.toml` and rendered to `.forgejo/workflows/ci.yml`.
 Releases are declared in `.ci/release.toml` and cut on demand through `cidr` as a forge-only release (tag `caie-v<version>`, source archive `caie-<version>-src.tar.gz`, no external registry).
@@ -24,12 +25,24 @@ read as before and is not bound (`VerdictEvent::is_bound`). Whoever decides
 about a commit asks for bound verdicts only (`load_bound_verdicts`) and compares
 `base` and `tip` with the commit in hand.
 
+The outcome of an attempt is the factory's report, and nothing else: this crate
+never derives one (a `LAND` verdict is not a landing). A report is JSON with
+`version` (`1`), `request_id`, either `landed_commit` or `not_landed_reason`,
+and, where the attempt got that far, `review` (`verdict`, `base`, `tip`) and
+`check` (`green` or `red`). Unknown fields are kept; an unknown version is
+refused. The shape is `schemas/outcome-event.schema.json`.
+
 ## Output
 
 One JSON line per verdict appended to a file and fsynced (`append_verdict`),
 with `by` omitted when empty; all verdicts loaded back (`load_verdicts`).
 Writers take an exclusive lock on `<file>.lock` and readers a shared one, so
 several processes may share one file.
+
+A recorded outcome (`record_outcome`) is the report plus `"event": "outcome"`
+and `ts`; a line without `event` is a verdict. There is one outcome per
+`request_id`: the same report again writes nothing, a different one is refused.
+`load_verdicts`, `load_outcomes` and `load_events` read one kind or both.
 
 ## Where it runs
 
@@ -49,8 +62,9 @@ the round-trip unit test in `src/lib.rs`, and `tests/`.
 ## State
 
 The crate was named `cai-e` in `corbet-ai/cai` (`e/`), which still carries its
-own copy. That copy does not take the lock, so the guarantee above holds once
-every writer of a file goes through this crate.
+own copy, as do the readers in `caiu` and `cail`. Those copies take no lock and
+fail on an outcome line. Until they read through this crate, record outcomes in
+a file of their own, not in the verdict file they read.
 
 ## Licences
 

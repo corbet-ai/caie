@@ -1,0 +1,123 @@
+//! Outcomes are recorded from the factory's report, once per request, beside the verdicts.
+
+use std::thread;
+
+use caie::{
+    Event, OutcomeEvent, Recorded, VerdictEvent, append_verdict, load_events, load_outcomes,
+    load_verdicts, record_outcome,
+};
+
+const REPORT: &str = r#"{"version":1,"request_id":"req-1","not_landed_reason":"red check"}"#;
+
+fn report(text: &str) -> OutcomeEvent {
+    OutcomeEvent::from_report(text).unwrap()
+}
+
+#[test]
+fn a_verdict_is_no_outcome_and_both_share_a_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    append_verdict(
+        &path,
+        &VerdictEvent::new("o-1", "LAND", "rev-a", 1).unwrap(),
+    )
+    .unwrap();
+    assert!(load_outcomes(&path).unwrap().is_empty());
+
+    record_outcome(&path, &report(REPORT), 2).unwrap();
+    append_verdict(&path, &VerdictEvent::new("o-2", "FIX", "rev-a", 3).unwrap()).unwrap();
+
+    assert_eq!(load_verdicts(&path).unwrap().len(), 2);
+    assert_eq!(load_outcomes(&path).unwrap()[0].ts, Some(2));
+    let events = load_events(&path).unwrap();
+    assert!(matches!(
+        events[..],
+        [Event::Verdict(_), Event::Outcome(_), Event::Verdict(_)]
+    ));
+}
+
+#[test]
+fn one_outcome_per_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    let first = record_outcome(&path, &report(REPORT), 10).unwrap();
+    let again = record_outcome(&path, &report(REPORT), 20).unwrap();
+    assert_eq!(
+        (first, again),
+        (Recorded::Appended, Recorded::AlreadyRecorded)
+    );
+
+    let other = report(
+        r#"{"version":1,"request_id":"req-1","landed_commit":"3333333333333333333333333333333333333333"}"#,
+    );
+    let refused = record_outcome(&path, &other, 30).unwrap_err().to_string();
+    assert!(refused.contains("req-1"), "{refused}");
+    assert_eq!(load_outcomes(&path).unwrap().len(), 1);
+}
+
+#[test]
+fn writers_racing_on_one_request_record_it_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    let writers: Vec<_> = (0..8)
+        .map(|now| {
+            let path = path.clone();
+            thread::spawn(move || record_outcome(&path, &report(REPORT), now).unwrap())
+        })
+        .collect();
+    let appended = writers
+        .into_iter()
+        .map(|writer| writer.join().unwrap())
+        .filter(|recorded| *recorded == Recorded::Appended)
+        .count();
+    assert_eq!(appended, 1);
+    assert_eq!(load_outcomes(&path).unwrap().len(), 1);
+}
+
+#[test]
+fn unknown_fields_are_kept_and_unknown_versions_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    let extended = r#"{"version":1,"request_id":"req-2","not_landed_reason":"abandoned","later":{"a":1},"review":{"verdict":"FIX","base":"1111111111111111111111111111111111111111","tip":"2222222222222222222222222222222222222222","by":"rev-a"}}"#;
+    record_outcome(&path, &report(extended), 1).unwrap();
+    let stored = &load_outcomes(&path).unwrap()[0];
+    assert_eq!(stored.extra["later"]["a"], 1);
+    assert_eq!(stored.review.as_ref().unwrap().extra["by"], "rev-a");
+
+    for version in [r#""version":2,"#, r#""version":"1","#, ""] {
+        let text = format!(r#"{{{version}"request_id":"req-3","not_landed_reason":"x"}}"#);
+        let refused = OutcomeEvent::from_report(&text).unwrap_err().to_string();
+        assert!(refused.contains("version"), "{refused}");
+    }
+}
+
+#[test]
+fn reports_that_do_not_say_how_the_attempt_ended_are_refused() {
+    for rest in [
+        "",
+        r#","not_landed_reason":" ""#,
+        r#","landed_commit":"333333""#,
+        r#","not_landed_reason":"x","check":"yellow""#,
+        r#","not_landed_reason":"x","event":"verdict""#,
+        r#","not_landed_reason":"x","review":{"verdict":"LAND","base":"1111111111111111111111111111111111111111"}"#,
+    ] {
+        let text = format!(r#"{{"version":1,"request_id":"req-4"{rest}}}"#);
+        assert!(OutcomeEvent::from_report(&text).is_err(), "{text}");
+    }
+}
+
+#[test]
+fn an_unknown_event_kind_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    std::fs::write(
+        &path,
+        "{\"event\":\"rumour\",\"order_id\":\"o-1\",\"verdict\":\"LAND\",\"ts\":1}\n",
+    )
+    .unwrap();
+    let refused = format!("{:#}", load_verdicts(&path).unwrap_err());
+    assert!(
+        refused.contains("events.jsonl:1") && refused.contains("rumour"),
+        "{refused}"
+    );
+}

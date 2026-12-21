@@ -1,0 +1,108 @@
+//! The final outcome of one attempt, as the factory reports it.
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::{check_commit_id, check_verdict};
+
+/// The only report version this crate reads; any other is refused.
+pub const OUTCOME_VERSION: u32 = 1;
+/// The `event` value of an outcome line. A journal line without `event` is a verdict.
+pub(crate) const OUTCOME_EVENT: &str = "outcome";
+
+/// Result of the check run on the exact commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Check {
+    Green,
+    Red,
+}
+
+/// The review verdict the factory acted on, with the exact commits reviewed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Review {
+    pub verdict: String,
+    pub base: String,
+    pub tip: String,
+    /// Fields this version does not know, kept as reported.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// How one attempt ended: it landed as `landed_commit`, or it never landed and
+/// `not_landed_reason` says why.
+///
+/// This crate never derives an outcome (a `LAND` verdict is not a landing). It records the
+/// factory's report: read one with [`OutcomeEvent::from_report`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutcomeEvent {
+    pub version: u32,
+    #[serde(default = "outcome_event")]
+    pub event: String,
+    /// The attempt's request.
+    pub request_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<Check>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landed_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_landed_reason: Option<String>,
+    /// Seconds; set when the report is recorded, unless the report already says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ts: Option<u64>,
+    /// Fields this version does not know, kept as reported.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+fn outcome_event() -> String {
+    OUTCOME_EVENT.to_owned()
+}
+
+impl OutcomeEvent {
+    /// Read a report of the factory (or a line recorded from one).
+    pub fn from_report(text: &str) -> Result<Self> {
+        let value: Value = serde_json::from_str(text).context("outcome report is not JSON")?;
+        // The version comes first: another version may mean other shapes for the same names.
+        let version = value.get("version");
+        if version.and_then(Value::as_u64) != Some(u64::from(OUTCOME_VERSION)) {
+            bail!(
+                "outcome report version must be {OUTCOME_VERSION}, got {}",
+                version.unwrap_or(&Value::Null)
+            );
+        }
+        let outcome: Self = serde_json::from_value(value).context("malformed outcome report")?;
+        outcome.validate()?;
+        Ok(outcome)
+    }
+
+    /// The rules every written and read outcome meets.
+    pub fn validate(&self) -> Result<()> {
+        if self.version != OUTCOME_VERSION {
+            bail!("outcome report version must be {OUTCOME_VERSION}");
+        }
+        if self.event != OUTCOME_EVENT {
+            bail!(
+                "event of an outcome must be {OUTCOME_EVENT:?}, got {:?}",
+                self.event
+            );
+        }
+        if self.request_id.trim().is_empty() {
+            bail!("outcome request id must not be empty");
+        }
+        if let Some(review) = &self.review {
+            check_verdict(&review.verdict)?;
+            check_commit_id("review base", &review.base)?;
+            check_commit_id("review tip", &review.tip)?;
+        }
+        match (&self.landed_commit, &self.not_landed_reason) {
+            (Some(commit), None) => check_commit_id("landed_commit", commit)?,
+            (None, Some(reason)) if !reason.trim().is_empty() => {}
+            _ => bail!("an outcome has either a landed_commit or a not_landed_reason"),
+        }
+        Ok(())
+    }
+}

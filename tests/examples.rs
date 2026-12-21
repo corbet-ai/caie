@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use caie::load_verdicts;
+use caie::{OutcomeEvent, load_outcomes, load_verdicts, record_outcome};
 use serde_json::Value;
 
 fn file(relative: &str) -> String {
@@ -45,4 +45,46 @@ fn invalid_verdict_fails_schema_and_reader() {
     let example: Value = serde_json::from_str(&text).unwrap();
     assert!(!schema("verdict-event.schema.json").is_valid(&example));
     assert!(load_verdicts(&journal(dir.path(), &text)).is_err());
+}
+
+#[test]
+fn valid_outcomes_pass_schema_and_reader_unchanged() {
+    let schema = schema("outcome-event.schema.json");
+    for name in [
+        "examples/outcome-event.valid.json",
+        "examples/outcome-event.never-landed.valid.json",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let text = file(name);
+        let example: Value = serde_json::from_str(&text).unwrap();
+        assert!(schema.is_valid(&example), "{name}");
+        let read = load_outcomes(&journal(dir.path(), &text)).unwrap();
+        assert_eq!(serde_json::to_value(&read[0]).unwrap(), example, "{name}");
+    }
+}
+
+#[test]
+fn recording_the_example_report_gives_the_example_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    let report = file("examples/outcome-report.valid.json");
+    assert!(schema("outcome-event.schema.json").is_valid(&serde_json::from_str(&report).unwrap()));
+    record_outcome(
+        &path,
+        &OutcomeEvent::from_report(&report).unwrap(),
+        1797883300,
+    )
+    .unwrap();
+    let line: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let expected: Value = serde_json::from_str(&file("examples/outcome-event.valid.json")).unwrap();
+    assert_eq!(line, expected);
+}
+
+#[test]
+fn invalid_outcome_fails_schema_and_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = file("examples/outcome-event.invalid.json");
+    let example: Value = serde_json::from_str(&text).unwrap();
+    assert!(!schema("outcome-event.schema.json").is_valid(&example));
+    assert!(load_outcomes(&journal(dir.path(), &text)).is_err());
 }

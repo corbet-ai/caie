@@ -1,4 +1,5 @@
-//! `caie`: verdict events (`LAND`/`FIX`) appended per order and joined by `cai report`.
+//! `caie`: the events of one journal. Reviewer verdicts (`LAND`/`FIX`) per order, joined by
+//! `cai report`, and the final outcome of each attempt as the factory reports it.
 //!
 //! Writers and readers of one journal meet at `<journal>.lock`, so several processes may share it.
 
@@ -8,6 +9,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+mod outcome;
+
+pub use outcome::{Check, OUTCOME_VERSION, OutcomeEvent, Review};
 
 /// A reviewer verdict on one order: `LAND` (accepted) or `FIX` (needs another round).
 ///
@@ -114,9 +120,83 @@ pub fn append_verdict(path: &Path, event: &VerdictEvent) -> Result<()> {
     append_line(path, &line)
 }
 
-/// Load all verdict events from `path` (empty when the file does not exist).
-pub fn load_verdicts(path: &Path) -> Result<Vec<VerdictEvent>> {
+/// One line of the journal.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    Verdict(VerdictEvent),
+    Outcome(OutcomeEvent),
+}
+
+/// Whether [`record_outcome`] wrote a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recorded {
+    Appended,
+    AlreadyRecorded,
+}
+
+/// Record the factory's final outcome of an attempt, one per `request_id`: the same report
+/// again writes nothing, a different one is refused. `now` stamps a report that has no `ts`.
+pub fn record_outcome(path: &Path, outcome: &OutcomeEvent, now: u64) -> Result<Recorded> {
+    outcome.validate()?;
+    let _lock = lock_exclusive(path)?;
+    for event in read_events(path)? {
+        let Event::Outcome(known) = event else {
+            continue;
+        };
+        if known.request_id != outcome.request_id {
+            continue;
+        }
+        let again = OutcomeEvent {
+            ts: known.ts,
+            ..outcome.clone()
+        };
+        if again != known {
+            bail!(
+                "request {:?} already has another outcome in {}",
+                outcome.request_id,
+                path.display()
+            );
+        }
+        return Ok(Recorded::AlreadyRecorded);
+    }
+    let stamped = OutcomeEvent {
+        ts: outcome.ts.or(Some(now)),
+        ..outcome.clone()
+    };
+    append_line(path, &serde_json::to_string(&stamped)?)?;
+    Ok(Recorded::Appended)
+}
+
+/// Load every event from `path`, in file order (empty when the file does not exist).
+pub fn load_events(path: &Path) -> Result<Vec<Event>> {
     let _lock = lock_shared(path)?;
+    read_events(path)
+}
+
+/// Load all verdict events from `path`, in file order.
+pub fn load_verdicts(path: &Path) -> Result<Vec<VerdictEvent>> {
+    let verdicts = load_events(path)?
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Verdict(verdict) => Some(verdict),
+            Event::Outcome(_) => None,
+        });
+    Ok(verdicts.collect())
+}
+
+/// Load all recorded outcomes from `path`, in file order.
+pub fn load_outcomes(path: &Path) -> Result<Vec<OutcomeEvent>> {
+    let outcomes = load_events(path)?
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Outcome(outcome) => Some(outcome),
+            Event::Verdict(_) => None,
+        });
+    Ok(outcomes.collect())
+}
+
+/// The caller holds the lock.
+fn read_events(path: &Path) -> Result<Vec<Event>> {
     let text = read_journal(path)?;
     let mut out = Vec::new();
     for (idx, line) in text.lines().enumerate() {
@@ -124,14 +204,27 @@ pub fn load_verdicts(path: &Path) -> Result<Vec<VerdictEvent>> {
         if trimmed.is_empty() {
             continue;
         }
-        let event: VerdictEvent = serde_json::from_str(trimmed)
-            .with_context(|| format!("{}:{}: malformed JSON line", path.display(), idx + 1))?;
-        event
-            .validate()
-            .with_context(|| format!("{}:{}", path.display(), idx + 1))?;
+        let event =
+            parse_line(trimmed).with_context(|| format!("{}:{}", path.display(), idx + 1))?;
         out.push(event);
     }
     Ok(out)
+}
+
+fn parse_line(line: &str) -> Result<Event> {
+    let value: Value = serde_json::from_str(line).context("malformed JSON line")?;
+    match value.get("event") {
+        None => {
+            let verdict: VerdictEvent =
+                serde_json::from_value(value).context("malformed verdict line")?;
+            verdict.validate()?;
+            Ok(Event::Verdict(verdict))
+        }
+        Some(kind) if kind == outcome::OUTCOME_EVENT => {
+            OutcomeEvent::from_report(line).map(Event::Outcome)
+        }
+        Some(kind) => bail!("unknown event kind {kind}"),
+    }
 }
 
 /// Load only the verdicts bound to a commit, in file order.
