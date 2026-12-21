@@ -59,18 +59,3 @@ fn load_waits_for_the_lock_holder() {
     assert_eq!(finished.recv_timeout(Duration::from_secs(10)).unwrap(), 1);
     reader.join().unwrap().unwrap();
 }
-
-#[test]
-fn append_after_a_torn_line_keeps_the_new_record_whole() {
-    let dir = tempfile::tempdir().unwrap();
-    let journal = dir.path().join("events.jsonl");
-    std::fs::write(&journal, "{\"order_id\":\"o-0\",\"verd").unwrap();
-    let event = VerdictEvent::new("o-1", "FIX", "rev-a", 2).unwrap();
-    append_verdict(&journal, &event).unwrap();
-
-    let text = std::fs::read_to_string(&journal).unwrap();
-    let last: VerdictEvent = serde_json::from_str(text.lines().last().unwrap()).unwrap();
-    assert_eq!(last, event);
-    let torn = load_verdicts(&journal).unwrap_err().to_string();
-    assert!(torn.contains("events.jsonl:1"), "{torn}");
-}

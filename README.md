@@ -40,6 +40,11 @@ with `by` omitted when empty; all verdicts loaded back (`load_verdicts`).
 Writers take an exclusive lock on `<file>.lock` and readers a shared one, so
 several processes may share one file.
 
+A last line without its newline is a write that did not end. If it is not a
+whole JSON value, readers skip it and the next writer cuts it off; if it is a
+whole record, it is read and the next writer completes it. A whole line that is
+refused, and any broken line that ends in a newline, is an error.
+
 A verdict with a `request_id` is recorded once: the same request, session,
 `base`, `tip` and verdict again writes nothing (`ts` is not compared), and the
 other verdict for them is refused. Another session on the same request is a

@@ -4,7 +4,7 @@
 //! Writers and readers of one journal meet at `<journal>.lock`, so several processes may share it.
 
 use std::fs::{File, OpenOptions};
-use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -226,20 +226,40 @@ pub fn load_outcomes(path: &Path) -> Result<Vec<OutcomeEvent>> {
     Ok(outcomes.collect())
 }
 
-/// The caller holds the lock.
+/// The caller holds the lock. An unfinished last line is skipped: readers never write.
 fn read_events(path: &Path) -> Result<Vec<Event>> {
-    let text = read_journal(path)?;
+    let bytes = read_journal(path)?;
+    let (whole, tail) = split_tail(&bytes);
+    let text = if is_torn(tail) { whole } else { &bytes[..] };
     let mut out = Vec::new();
-    for (idx, line) in text.lines().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
+    for (idx, line) in text.split(|&byte| byte == b'\n').enumerate() {
+        if line.trim_ascii().is_empty() {
             continue;
         }
-        let event =
-            parse_line(trimmed).with_context(|| format!("{}:{}", path.display(), idx + 1))?;
+        let event = parse_bytes(line).with_context(|| format!("{}:{}", path.display(), idx + 1))?;
         out.push(event);
     }
     Ok(out)
+}
+
+/// The journal split after its last newline: whole lines, and an unterminated tail.
+fn split_tail(bytes: &[u8]) -> (&[u8], &[u8]) {
+    let end = bytes
+        .iter()
+        .rposition(|&byte| byte == b'\n')
+        .map_or(0, |at| at + 1);
+    bytes.split_at(end)
+}
+
+/// Whether an unterminated tail is a write that never finished: not a whole JSON value
+/// (possibly cut inside a character). Nobody was told it was written.
+fn is_torn(tail: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(tail).is_err()
+}
+
+fn parse_bytes(line: &[u8]) -> Result<Event> {
+    let line = std::str::from_utf8(line).context("malformed JSON line")?;
+    parse_line(line.trim())
 }
 
 fn parse_line(line: &str) -> Result<Event> {
@@ -304,16 +324,19 @@ fn lock_shared(journal: &Path) -> Result<Option<File>> {
     Ok(Some(file))
 }
 
-/// The journal's text, empty when it does not exist. The caller holds the lock.
-fn read_journal(path: &Path) -> Result<String> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(text),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(String::new()),
+/// The journal's bytes, empty when it does not exist. The caller holds the lock.
+fn read_journal(path: &Path) -> Result<Vec<u8>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(bytes),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(Vec::new()),
         Err(err) => Err(err).with_context(|| format!("cannot read {}", path.display())),
     }
 }
 
 /// Append one line and fsync. The caller holds the exclusive lock.
+///
+/// An unterminated last line is settled first: a torn write is cut off, a whole record is
+/// completed with its newline, and a whole line this crate refuses stops the append.
 fn append_line(path: &Path, line: &str) -> Result<()> {
     let mut file = OpenOptions::new()
         .create(true)
@@ -321,19 +344,24 @@ fn append_line(path: &Path, line: &str) -> Result<()> {
         .append(true)
         .open(path)
         .with_context(|| format!("cannot open {}", path.display()))?;
-    let mut bytes = Vec::with_capacity(line.len() + 2);
-    // A writer that died mid-line left no newline: start a new line so this record stays whole.
-    if file.seek(SeekFrom::End(0))? > 0 {
-        file.seek(SeekFrom::End(-1))?;
-        let mut last = [0u8];
-        file.read_exact(&mut last)?;
-        if last[0] != b'\n' {
-            bytes.push(b'\n');
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    let (whole, tail) = split_tail(&bytes);
+    let mut out = Vec::with_capacity(line.len() + 2);
+    if !tail.is_empty() {
+        if is_torn(tail) {
+            file.set_len(whole.len() as u64)
+                .with_context(|| format!("cannot cut {}", path.display()))?;
+        } else {
+            parse_bytes(tail)
+                .with_context(|| format!("{}: the last line is refused", path.display()))?;
+            out.push(b'\n');
         }
     }
-    bytes.extend_from_slice(line.as_bytes());
-    bytes.push(b'\n');
-    file.write_all(&bytes)
+    out.extend_from_slice(line.as_bytes());
+    out.push(b'\n');
+    file.write_all(&out)
         .with_context(|| format!("cannot write {}", path.display()))?;
     file.sync_all()
         .with_context(|| format!("cannot sync {}", path.display()))?;
