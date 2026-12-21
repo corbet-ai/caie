@@ -3,8 +3,8 @@
 use std::thread;
 
 use caie::{
-    Event, OutcomeEvent, Recorded, VerdictEvent, append_verdict, load_events, load_outcomes,
-    load_verdicts, mark_disagreements, record_outcome,
+    Event, OutcomeEvent, Recorded, VerdictEvent, append_verdict, counting_outcomes, load_events,
+    load_outcomes, load_verdicts, mark_disagreements, record_outcome,
 };
 
 const REPORT: &str = r#"{"version":1,"order_id":"o-1","slice_id":"sl-1","request_id":"req-1","not_landed_reason":"red check"}"#;
@@ -33,7 +33,7 @@ fn a_verdict_is_no_outcome_and_both_share_a_journal() {
 }
 
 #[test]
-fn one_outcome_per_request() {
+fn the_same_report_is_recorded_once() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("events.jsonl");
     let first = record_outcome(&path, &report(REPORT), 10).unwrap();
@@ -42,13 +42,70 @@ fn one_outcome_per_request() {
         (first, again),
         (Recorded::Appended, Recorded::AlreadyRecorded)
     );
+    assert_eq!(load_outcomes(&path).unwrap()[0].ts, Some(10));
+}
 
-    let other = report(
-        r#"{"version":1,"order_id":"o-1","slice_id":"sl-1","request_id":"req-1","not_landed_reason":"abandoned"}"#,
+/// A report that did not land, with `slice_closed` as given.
+fn open(request: &str, closed: &str) -> OutcomeEvent {
+    report(&format!(
+        r#"{{"version":1,"order_id":"o-1","slice_id":"sl-1","request_id":"{request}","not_landed_reason":"red check"{closed}}}"#
+    ))
+}
+
+const CLOSED: &str = r#","slice_closed":true"#;
+
+#[test]
+fn a_slice_is_given_up_by_sending_the_last_outcome_again_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    record_outcome(&path, &open("req-1", ""), 1).unwrap();
+    // Saying "open" in words is the same report.
+    assert_eq!(
+        record_outcome(&path, &open("req-1", r#","slice_closed":false"#), 2).unwrap(),
+        Recorded::AlreadyRecorded
     );
-    let refused = record_outcome(&path, &other, 30).unwrap_err().to_string();
-    assert!(refused.contains("req-1"), "{refused}");
-    assert_eq!(load_outcomes(&path).unwrap().len(), 1);
+    assert_eq!(
+        record_outcome(&path, &open("req-1", CLOSED), 3).unwrap(),
+        Recorded::Appended
+    );
+    // A late repeat of the first report does not reopen the slice.
+    assert_eq!(
+        record_outcome(&path, &open("req-1", ""), 4).unwrap(),
+        Recorded::AlreadyRecorded
+    );
+    let events = load_events(&path).unwrap();
+    let counting = counting_outcomes(&events);
+    assert!(counting["req-1"].closes_slice());
+    assert_eq!(counting.len(), 1);
+}
+
+#[test]
+fn a_recorded_landing_is_never_taken_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    let landed = report(
+        r#"{"version":1,"order_id":"o-1","slice_id":"sl-1","request_id":"req-1","landed_commit":"3333333333333333333333333333333333333333"}"#,
+    );
+    assert!(landed.closes_slice());
+    record_outcome(&path, &landed, 1).unwrap();
+    let refused = record_outcome(&path, &open("req-1", CLOSED), 2)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("never taken back"), "{refused}");
+
+    // A line another writer put after it does not take it back either.
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str(&(serde_json::to_string(&open("req-1", CLOSED)).unwrap() + "\n"));
+    std::fs::write(&path, text).unwrap();
+    let events = load_events(&path).unwrap();
+    assert!(counting_outcomes(&events)["req-1"].landed_commit.is_some());
+}
+
+#[test]
+fn a_landing_cannot_leave_its_slice_open() {
+    let text = r#"{"version":1,"order_id":"o-1","slice_id":"sl-1","request_id":"req-1","landed_commit":"3333333333333333333333333333333333333333","slice_closed":false}"#;
+    let refused = OutcomeEvent::from_report(text).unwrap_err().to_string();
+    assert!(refused.contains("slice_closed"), "{refused}");
 }
 
 #[test]

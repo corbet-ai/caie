@@ -11,7 +11,7 @@
 //! `<journal>.torn`, and both say so on standard error. An append that fails leaves the journal
 //! as it was.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -295,39 +295,33 @@ pub enum Recorded {
     AlreadyRecorded,
 }
 
-/// Record the factory's final outcome of an attempt.
+/// Record the factory's outcome of an attempt.
 ///
-/// A landing is a fact read back from main: it is recorded whatever the journal holds. The same
-/// report again writes nothing; another report that did not land is refused once the request
-/// has an outcome. The line carries `disagreement` when the verdicts on the request say so
-/// (see [`mark_disagreements`]). `now` stamps a report that has no `ts`.
+/// A landing is a fact read back from main: it is recorded whatever the journal holds, and it
+/// is never taken back, so a report that did not land is refused after one. Otherwise the last
+/// report of a request counts ([`counting_outcomes`]); that is how a slice is given up, by
+/// sending the last outcome again with `slice_closed`. A report already there writes nothing.
+/// The line carries `disagreement` when the verdicts on the request say so (see
+/// [`mark_disagreements`]). `now` stamps a report that has no `ts`.
 pub fn record_outcome(path: &Path, outcome: &OutcomeEvent, now: u64) -> Result<Recorded> {
     outcome.validate()?;
     let path = &resolve(path);
     let _lock = lock_exclusive(path)?;
     let (mut events, _) = read_events(path)?;
     let request = &outcome.request_id;
-    let mut known = events
+    let known: Vec<&OutcomeEvent> = events
         .iter()
         .filter_map(|event| match event {
             Event::Outcome(known) if known.request_id == *request => Some(known),
             _ => None,
         })
-        .peekable();
-    let has_outcome = known.peek().is_some();
-    if known.any(|known| same_report(known, outcome)) {
+        .collect();
+    if known.iter().any(|known| same_report(known, outcome)) {
         return Ok(Recorded::AlreadyRecorded);
     }
-    if has_outcome {
-        if outcome.landed_commit.is_none() {
-            bail!(
-                "request {request:?} already has another outcome in {}",
-                path.display()
-            );
-        }
-        eprintln!(
-            "warning: {}: request {request:?} already had another outcome; the landing is \
-             recorded as well",
+    if outcome.landed_commit.is_none() && known.iter().any(|k| k.landed_commit.is_some()) {
+        bail!(
+            "request {request:?} landed according to {}: a recorded landing is never taken back",
             path.display()
         );
     }
@@ -360,14 +354,35 @@ pub fn record_outcome(path: &Path, outcome: &OutcomeEvent, now: u64) -> Result<R
     Ok(Recorded::Appended)
 }
 
-/// Whether `known` is `report` recorded earlier: everything the journal adds is left aside.
+/// Whether two reports say the same: what the journal adds is left aside, and so is how an
+/// open or closed slice is spelt.
 fn same_report(known: &OutcomeEvent, report: &OutcomeEvent) -> bool {
-    *known
-        == OutcomeEvent {
-            ts: known.ts,
-            disagreement: known.disagreement,
-            ..report.clone()
+    let said = |outcome: &OutcomeEvent| OutcomeEvent {
+        ts: None,
+        disagreement: false,
+        slice_closed: Some(outcome.closes_slice()),
+        ..outcome.clone()
+    };
+    said(known) == said(report)
+}
+
+/// The outcome that counts for each request among `events`: its last landing, else its last
+/// report.
+pub fn counting_outcomes(events: &[Event]) -> BTreeMap<&str, &OutcomeEvent> {
+    let mut counting: BTreeMap<&str, &OutcomeEvent> = BTreeMap::new();
+    for event in events {
+        let Event::Outcome(outcome) = event else {
+            continue;
+        };
+        let taken_back = outcome.landed_commit.is_none()
+            && counting
+                .get(outcome.request_id.as_str())
+                .is_some_and(|known| known.landed_commit.is_some());
+        if !taken_back {
+            counting.insert(&outcome.request_id, outcome);
         }
+    }
+    counting
 }
 
 /// Set `disagreement` on every outcome whose request has a `FIX` beside a `LAND` or a landing,

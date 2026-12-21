@@ -92,6 +92,7 @@ fn valid_outcomes_pass_schema_and_reader_unchanged() {
         "examples/outcome-event.valid.json",
         "examples/outcome-event.never-landed.valid.json",
         "examples/outcome-event.disagreement.valid.json",
+        "examples/outcome-event.given-up.valid.json",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let text = file(name);
@@ -126,6 +127,7 @@ fn invalid_outcomes_fail_schema_and_reader() {
         "examples/outcome-event.invalid.json",
         "examples/outcome-event.landed-fix.invalid.json",
         "examples/outcome-event.landed-red.invalid.json",
+        "examples/outcome-event.landed-open.invalid.json",
     ] {
         let dir = tempfile::tempdir().unwrap();
         let text = file(name);

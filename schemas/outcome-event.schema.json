@@ -32,6 +32,9 @@
       },
       "check": {
         "const": "green"
+      },
+      "slice_closed": {
+        "const": true
       }
     }
   },
@@ -44,6 +47,10 @@
     },
     "request_id": {
       "$ref": "#/$defs/request_id"
+    },
+    "slice_closed": {
+      "description": "true: no further attempt at the slice follows. A landing closes it by itself.",
+      "type": "boolean"
     },
     "disagreement": {
       "description": "Set by the journal: a FIX stands beside a LAND or a landing on this request.",

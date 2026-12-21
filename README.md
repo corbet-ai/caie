@@ -45,6 +45,10 @@ never derives one (a `LAND` verdict is not a landing). A report is JSON with
 unknown version is refused, and so is a `landed_commit` beside a `FIX` review or
 a red check. The shape is `schemas/outcome-event.schema.json`.
 
+`slice_closed: true` says that no further attempt at the slice follows (given up
+or superseded); absent or `false` leaves it open. A landing closes its slice by
+itself, so `slice_closed: false` beside `landed_commit` is refused.
+
 ## Output
 
 One JSON line per event appended to a file and fsynced (`append_verdict`,
@@ -65,11 +69,12 @@ Another session on the same request is a second review and is kept. Unbound
 verdicts are all appended.
 
 A recorded outcome (`record_outcome`) is the report plus `"event": "outcome"`
-and `ts`; a line without `event` is a verdict. The same report again writes
-nothing, and another report of the same `request_id` that did not land is
-refused. A landing is a fact read back from main and is always recorded,
-whatever the verdicts or an earlier report say: a request has landed if any of
-its outcomes says so.
+and `ts`; a line without `event` is a verdict. A report already in the file
+writes nothing. A request may have several: the last one counts, and a slice is
+given up by sending its last outcome again with `slice_closed: true`. A landing
+is a fact read back from main: it is always recorded, whatever the verdicts or an
+earlier report say, and never taken back, so a report that did not land is
+refused after it. `counting_outcomes` applies this rule for readers.
 
 An outcome carries `disagreement: true` when a `FIX` stands beside a `LAND` or a
 landing among the verdicts on its request, the reported one included. The order

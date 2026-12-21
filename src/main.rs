@@ -213,6 +213,9 @@ fn line(event: &Event) -> String {
                 o.request_id.clone(),
                 end(o.landed_commit.as_deref(), o.not_landed_reason.as_deref()),
             ];
+            if o.slice_closed == Some(true) && o.landed_commit.is_none() {
+                cells.push("slice closed".to_owned());
+            }
             if o.disagreement {
                 cells.push("verdicts disagree".to_owned());
             }

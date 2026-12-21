@@ -54,6 +54,10 @@ pub struct OutcomeEvent {
     pub landed_commit: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub not_landed_reason: Option<String>,
+    /// `true`: no further attempt at the slice follows. Absent or `false` leaves it open,
+    /// except beside a landing, which closes its slice by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slice_closed: Option<bool>,
     /// A `FIX` stands beside a `LAND` or a landing on this request. Set by the journal.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disagreement: bool,
@@ -131,6 +135,11 @@ impl OutcomeEvent {
         Ok(outcome)
     }
 
+    /// Whether this outcome closes its slice.
+    pub fn closes_slice(&self) -> bool {
+        self.landed_commit.is_some() || self.slice_closed == Some(true)
+    }
+
     /// The rules every written and read outcome meets.
     pub fn validate(&self) -> Result<()> {
         if self.version != OUTCOME_VERSION {
@@ -160,6 +169,9 @@ impl OutcomeEvent {
         }
         // A report is final: one that contradicts itself must not take the request's place.
         if self.landed_commit.is_some() {
+            if self.slice_closed == Some(false) {
+                bail!("slice_closed false contradicts a landed_commit: a landing closes its slice");
+            }
             if self
                 .review
                 .as_ref()
