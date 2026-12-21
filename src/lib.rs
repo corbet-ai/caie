@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 mod outcome;
 
@@ -17,8 +17,9 @@ pub use outcome::{Check, OUTCOME_VERSION, OutcomeEvent, Review};
 
 /// A reviewer verdict on one order: `LAND` (accepted) or `FIX` (needs another round).
 ///
-/// A verdict is *bound* when it names the commits it reviewed, `base` and `tip`. Records
-/// without them stay readable and are not bound: they say nothing about any commit.
+/// A verdict is *bound* when it has all of `base`, `tip`, `maker`, `session_id` and
+/// `request_id`, and `base` differs from `tip`. A new verdict carries all five or none; an
+/// older line with only some of them stays readable and is not bound.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerdictEvent {
     pub order_id: String,
@@ -41,6 +42,9 @@ pub struct VerdictEvent {
     /// The request (one attempt) this review belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
+    /// Fields this version does not know, kept as read.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 impl VerdictEvent {
@@ -56,40 +60,76 @@ impl VerdictEvent {
             maker: None,
             session_id: None,
             request_id: None,
+            extra: Map::new(),
         };
         event.validate()?;
         Ok(event)
     }
 
-    /// Whether the verdict names the exact commits it reviewed.
+    /// Whether the verdict can be held to one change and one attempt.
     pub fn is_bound(&self) -> bool {
-        self.base.is_some() && self.tip.is_some()
+        let commits = match (&self.base, &self.tip) {
+            (Some(base), Some(tip)) => base != tip && is_commit_id(base) && is_commit_id(tip),
+            _ => false,
+        };
+        commits
+            && [&self.maker, &self.session_id]
+                .iter()
+                .all(|field| field.as_ref().is_some_and(|v| !v.trim().is_empty()))
+            && self.request_id.as_deref().is_some_and(is_request_id)
     }
 
-    /// The rules every written and read verdict meets.
+    /// The rules a new verdict meets before it is written.
     pub fn validate(&self) -> Result<()> {
-        if self.order_id.trim().is_empty() {
-            bail!("verdict order id must not be empty");
-        }
-        check_verdict(&self.verdict)?;
-        match (&self.base, &self.tip) {
-            (Some(base), Some(tip)) => {
-                check_commit_id("base", base)?;
-                check_commit_id("tip", tip)?;
-            }
-            (None, None) => {}
-            _ => bail!("a verdict names both base and tip, or neither"),
-        }
-        for (field, value) in [
+        self.check_readable()?;
+        let binding = [
+            ("base", &self.base),
+            ("tip", &self.tip),
             ("maker", &self.maker),
             ("session_id", &self.session_id),
             ("request_id", &self.request_id),
-        ] {
-            if value.as_ref().is_some_and(|value| value.trim().is_empty()) {
-                bail!("verdict {field} must not be empty");
+        ];
+        let missing: Vec<&str> = binding
+            .iter()
+            .filter(|(_, value)| value.is_none())
+            .map(|(field, _)| *field)
+            .collect();
+        if missing.len() == binding.len() {
+            return Ok(());
+        }
+        if !missing.is_empty() {
+            bail!(
+                "half-bound verdict: a new one has base, tip, maker, session_id and request_id, \
+                 or none of them; missing {}",
+                missing.join(", ")
+            );
+        }
+        for (field, value) in binding {
+            let value = value.as_deref().unwrap_or_default();
+            match field {
+                "base" | "tip" => check_commit_id(field, value)?,
+                "request_id" => check_request_id(value)?,
+                _ if value.trim().is_empty() => bail!("verdict {field} must not be empty"),
+                _ => {}
             }
         }
+        if self.base == self.tip {
+            bail!("base and tip of a reviewed change differ");
+        }
         Ok(())
+    }
+
+    /// The rules every line meets, however old.
+    fn check_readable(&self) -> Result<()> {
+        if self.order_id.trim().is_empty() {
+            bail!("verdict order id must not be empty");
+        }
+        if let Some(version) = self.extra.get("version")
+            && version.as_u64() != Some(1)
+        {
+            bail!("unknown verdict version {version}");
+        }
+        check_verdict(&self.verdict)
     }
 }
 
@@ -101,12 +141,28 @@ fn check_verdict(verdict: &str) -> Result<()> {
 }
 
 /// Only a full object id names one exact commit: no abbreviation, no ref name.
+fn is_commit_id(id: &str) -> bool {
+    matches!(id.len(), 40 | 64)
+        && id
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 fn check_commit_id(field: &str, id: &str) -> Result<()> {
-    let hex = id
-        .bytes()
-        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
-    if !matches!(id.len(), 40 | 64) || !hex {
+    if !is_commit_id(id) {
         bail!("{field} must be a full commit id (40 or 64 lowercase hex digits), got {id:?}");
+    }
+    Ok(())
+}
+
+/// A request id is matched byte for byte, so none may differ from another by outer space.
+fn is_request_id(id: &str) -> bool {
+    !id.is_empty() && id.trim() == id
+}
+
+fn check_request_id(id: &str) -> Result<()> {
+    if !is_request_id(id) {
+        bail!("request_id must not be empty or have leading or trailing space, got {id:?}");
     }
     Ok(())
 }
@@ -268,7 +324,7 @@ fn parse_line(line: &str) -> Result<Event> {
         None => {
             let verdict: VerdictEvent =
                 serde_json::from_value(value).context("malformed verdict line")?;
-            verdict.validate()?;
+            verdict.check_readable()?;
             Ok(Event::Verdict(verdict))
         }
         Some(kind) if kind == outcome::OUTCOME_EVENT => {

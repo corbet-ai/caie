@@ -36,30 +36,78 @@ fn old_records_stay_readable_and_are_left_out_of_bound_only() {
     );
 }
 
+/// One change per way of not being bound.
+fn unbindings() -> Vec<VerdictEvent> {
+    let with = |change: fn(&mut VerdictEvent)| {
+        let mut event = bound("o-1", "LAND", 1);
+        change(&mut event);
+        event
+    };
+    vec![
+        with(|e| e.base = None),
+        with(|e| e.tip = None),
+        with(|e| e.maker = None),
+        with(|e| e.session_id = None),
+        with(|e| e.request_id = None),
+        with(|e| e.tip = e.base.clone()),
+        with(|e| e.tip = Some("2222222".into())),
+        with(|e| e.tip = Some("main".into())),
+        with(|e| e.tip = Some("A".repeat(40))),
+        with(|e| e.maker = Some(" ".into())),
+        with(|e| e.session_id = Some(String::new())),
+        with(|e| e.request_id = Some(" req-1".into())),
+        with(|e| e.request_id = Some("req-1 ".into())),
+    ]
+}
+
 #[test]
-fn half_bound_and_inexact_commits_are_refused_before_writing() {
+fn a_new_verdict_with_only_some_of_the_binding_is_refused_before_writing() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("events.jsonl");
-    let mut cases = Vec::new();
-    let mut event = bound("o-1", "LAND", 1);
-    event.tip = None;
-    cases.push(event);
-    let mut event = bound("o-1", "LAND", 1);
-    event.base = None;
-    cases.push(event);
-    for inexact in ["", "2222222", "main", &TIP.replace('2', "A")] {
-        let mut event = bound("o-1", "LAND", 1);
-        event.tip = Some(inexact.into());
-        cases.push(event);
-    }
-    let mut event = bound("o-1", "LAND", 1);
-    event.session_id = Some(String::new());
-    cases.push(event);
-
-    for case in cases {
-        assert!(append_verdict(&path, &case).is_err(), "{case:?}");
+    for event in unbindings() {
+        assert!(!event.is_bound(), "{event:?}");
+        assert!(append_verdict(&path, &event).is_err(), "{event:?}");
     }
     assert!(!path.exists());
+}
+
+#[test]
+fn old_lines_with_only_some_of_the_binding_are_read_as_unbound() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    let lines: String = unbindings()
+        .iter()
+        .map(|event| serde_json::to_string(event).unwrap() + "\n")
+        .collect();
+    std::fs::write(&path, lines).unwrap();
+    assert_eq!(load_verdicts(&path).unwrap().len(), unbindings().len());
+    assert!(load_bound_verdicts(&path).unwrap().is_empty());
+}
+
+#[test]
+fn unknown_fields_are_kept_and_an_unknown_version_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    std::fs::write(
+        &path,
+        "{\"order_id\":\"o-1\",\"verdict\":\"LAND\",\"ts\":1,\"bse\":\"x\",\"version\":1}\n",
+    )
+    .unwrap();
+    let read = load_verdicts(&path).unwrap().remove(0);
+    assert_eq!(read.extra["bse"], "x");
+    let written = serde_json::to_value(&read).unwrap();
+    assert_eq!(
+        (&written["bse"], &written["version"]),
+        (&"x".into(), &1.into())
+    );
+
+    std::fs::write(
+        &path,
+        "{\"order_id\":\"o-1\",\"verdict\":\"LAND\",\"ts\":1,\"version\":2}\n",
+    )
+    .unwrap();
+    let refused = format!("{:#}", load_verdicts(&path).unwrap_err());
+    assert!(refused.contains("version 2"), "{refused}");
 }
 
 #[test]

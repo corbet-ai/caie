@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::{check_commit_id, check_verdict};
+use crate::{check_commit_id, check_request_id, check_verdict};
 
 /// The only report version this crate reads; any other is refused.
 pub const OUTCOME_VERSION: u32 = 1;
@@ -90,9 +90,7 @@ impl OutcomeEvent {
                 self.event
             );
         }
-        if self.request_id.trim().is_empty() {
-            bail!("outcome request id must not be empty");
-        }
+        check_request_id(&self.request_id)?;
         if let Some(review) = &self.review {
             check_verdict(&review.verdict)?;
             check_commit_id("review base", &review.base)?;

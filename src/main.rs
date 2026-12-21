@@ -31,11 +31,12 @@ enum Command {
         by: String,
         #[arg(long, value_name = "FILE")]
         events: PathBuf,
-        /// Full id of the commit the reviewed change starts from
-        #[arg(long, requires = "tip")]
+        /// Full id of the commit the reviewed change starts from; bound verdicts give all of
+        /// --base, --tip, --maker, --session-id and --request-id
+        #[arg(long)]
         base: Option<String>,
         /// Full id of the reviewed commit
-        #[arg(long, requires = "base")]
+        #[arg(long)]
         tip: Option<String>,
         /// Maker of the model that reviewed
         #[arg(long)]
@@ -154,7 +155,7 @@ fn read_report(from: Option<&Path>) -> Result<String> {
 
 fn commits(verdict: &VerdictEvent) -> String {
     match (&verdict.base, &verdict.tip) {
-        (Some(base), Some(tip)) => format!("{base}..{tip}"),
+        (Some(base), Some(tip)) if verdict.is_bound() => format!("{base}..{tip}"),
         _ => "not bound to a commit".to_owned(),
     }
 }

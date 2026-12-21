@@ -2,17 +2,20 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://corbet.ch/schemas/cai/verdict-event.schema.json",
   "title": "caie VerdictEvent (events.jsonl line)",
-  "description": "A verdict is bound to a commit when it carries base and tip. A line without them stays readable but is not bound.",
+  "description": "A verdict is bound when it has base, tip, maker, session_id and request_id, and base differs from tip. A new line has all five or none. An older line with only some of them stays readable, as unbound. Unknown fields are kept.",
   "type": "object",
   "required": [
     "order_id",
     "verdict",
     "ts"
   ],
-  "additionalProperties": false,
+  "additionalProperties": true,
   "dependentRequired": {
-    "base": ["tip"],
-    "tip": ["base"]
+    "base": ["tip", "maker", "session_id", "request_id"],
+    "tip": ["base", "maker", "session_id", "request_id"],
+    "maker": ["base", "tip", "session_id", "request_id"],
+    "session_id": ["base", "tip", "maker", "request_id"],
+    "request_id": ["base", "tip", "maker", "session_id"]
   },
   "properties": {
     "order_id": {
@@ -48,11 +51,17 @@
       "minLength": 1
     },
     "request_id": {
-      "type": "string",
-      "minLength": 1
+      "$ref": "#/$defs/request_id"
+    },
+    "version": {
+      "const": 1
     }
   },
   "$defs": {
+    "request_id": {
+      "type": "string",
+      "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+    },
     "commit_id": {
       "type": "string",
       "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"

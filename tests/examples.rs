@@ -2,7 +2,9 @@
 
 use std::path::{Path, PathBuf};
 
-use caie::{OutcomeEvent, load_outcomes, load_verdicts, record_outcome};
+use caie::{
+    OutcomeEvent, VerdictEvent, append_verdict, load_outcomes, load_verdicts, record_outcome,
+};
 use serde_json::Value;
 
 fn file(relative: &str) -> String {
@@ -39,12 +41,36 @@ fn valid_verdicts_pass_schema_and_reader_unchanged() {
 }
 
 #[test]
-fn invalid_verdict_fails_schema_and_reader() {
+fn a_half_bound_verdict_is_refused_when_new_and_unbound_when_old() {
     let dir = tempfile::tempdir().unwrap();
     let text = file("examples/verdict-event.invalid.json");
     let example: Value = serde_json::from_str(&text).unwrap();
     assert!(!schema("verdict-event.schema.json").is_valid(&example));
-    assert!(load_verdicts(&journal(dir.path(), &text)).is_err());
+    let new: VerdictEvent = serde_json::from_str(&text).unwrap();
+    assert!(append_verdict(&dir.path().join("new.jsonl"), &new).is_err());
+    let old = load_verdicts(&journal(dir.path(), &text)).unwrap();
+    assert!(!old[0].is_bound());
+}
+
+#[test]
+fn the_schemas_refuse_a_request_id_with_outer_space() {
+    for (schema_name, example) in [
+        (
+            "verdict-event.schema.json",
+            "examples/verdict-event.valid.json",
+        ),
+        (
+            "outcome-event.schema.json",
+            "examples/outcome-event.valid.json",
+        ),
+    ] {
+        let schema = schema(schema_name);
+        for request in [" req-100", "req-100 "] {
+            let mut value: Value = serde_json::from_str(&file(example)).unwrap();
+            value["request_id"] = request.into();
+            assert!(!schema.is_valid(&value), "{schema_name} {request:?}");
+        }
+    }
 }
 
 #[test]

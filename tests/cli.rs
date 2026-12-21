@@ -141,8 +141,14 @@ fn refusals_write_nothing() {
         "events.jsonl",
     ];
     let mut half = verdict.to_vec();
-    half.extend(["--tip", TIP]);
-    assert_eq!(caie(dir.path(), &half, "").status.code(), Some(2));
+    half.extend(["--base", BASE, "--tip", TIP]);
+    let output = caie(dir.path(), &half, "");
+    assert_eq!(output.status.code(), Some(1));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        said.contains("half-bound") && said.contains("maker"),
+        "{said}"
+    );
 
     let mut unknown = verdict;
     unknown[2] = "MAYBE";

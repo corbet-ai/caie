@@ -15,15 +15,19 @@ Releases are declared in `.ci/release.toml` and cut on demand through `cidr` as 
 
 One verdict (`VerdictEvent`), handed in by the caller: order id (`order_id`),
 verdict (`LAND` or `FIX`), reviewer (`by`, optional) and timestamp (`ts`). Also
-optional: the reviewed commits (`base` and `tip`), the reviewer's `maker` and
-`session_id`, and the `request_id` of the attempt. The shape is
-`schemas/verdict-event.schema.json`; `examples/` holds one line of each kind.
+optional, and only together: the reviewed commits (`base` and `tip`), the
+reviewer's `maker` and `session_id`, and the `request_id` of the attempt. The
+shape is `schemas/verdict-event.schema.json`; `examples/` holds one line of each
+kind.
 
-`base` and `tip` are full commit ids and come together. A verdict with them is
-*bound* to that change; one without them (every record written before them) is
-read as before and is not bound (`VerdictEvent::is_bound`). Whoever decides
-about a commit asks for bound verdicts only (`load_bound_verdicts`) and compares
-`base` and `tip` with the commit in hand.
+A verdict is *bound* when all five are there, `base` and `tip` are different
+full commit ids and `request_id` has no leading or trailing space
+(`VerdictEvent::is_bound`). A new verdict with only some of the five is refused.
+A line already in a journal with only some of them, or with none (every record
+written before them), is read and is not bound. Unknown fields are kept; a
+`version` other than `1` is refused. Whoever decides about a commit asks for
+bound verdicts only (`load_bound_verdicts`) and compares `base` and `tip` with
+the commit in hand.
 
 The outcome of an attempt is the factory's report, and nothing else: this crate
 never derives one (a `LAND` verdict is not a landing). A report is JSON with
@@ -58,7 +62,7 @@ and `ts`; a line without `event` is a verdict. There is one outcome per
 ## Command
 
     caie verdict <order-id> LAND|FIX --by <reviewer> --events FILE
-                 [--base ID --tip ID] [--maker M] [--session-id S] [--request-id R]
+                 [--base ID --tip ID --maker M --session-id S --request-id R]
     caie outcome --events FILE [--from REPORT]
     caie list --events FILE [--json] [--bound]
 
