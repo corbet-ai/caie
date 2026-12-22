@@ -23,7 +23,8 @@ names `order_id`, `slice_id` and `request_id`, all three: rounds are counted per
 slice. `request_id` is the attempt that was reviewed, not the review job. A
 review outside a job names no order.
 
-`by` is `<login>@<forge host>` in lower case, as in `ada@git.example.org`; a
+`by` is `<login>@<forge host>` in lower case, as in `ada@git.example.org`, or
+`renovate[bot]@git.example.org` for a bot the forge names so; a
 program without a login of its own is written as the login it runs for, and
 `session_id` says which session it was. Writing refuses anything else, an empty
 `by` too (`check_by`, for other journals that name a person). Older lines are
@@ -70,7 +71,9 @@ A symlinked journal is locked and written where it points.
 
 A bound verdict is recorded once: the same request, session,
 `base`, `tip` and verdict again writes nothing (`ts` is not compared), and the
-other verdict for them is refused, as is another `order_id`, `slice_id` or `maker`.
+other verdict for them is refused, as is another `order_id`, `slice_id`, `maker`
+or `by`; the refusal names the reviewer the journal holds. A line whose `by` is
+from before its one spelling is not compared, and a repeat names what it says.
 Another session on the same request is a second review and is kept. Unbound
 verdicts are all appended.
 

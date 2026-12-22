@@ -172,8 +172,9 @@ impl VerdictEvent {
 }
 
 /// Refuse any spelling of a person or program but `<login>@<forge host>` in lower case, as in
-/// `ada@git.example.org`. A program without a login of its own is written as the login it runs
-/// for. This is for what is about to be written: older lines keep what they say.
+/// `ada@git.example.org`; a bot's login ends in `[bot]`, as the forge names it. A program
+/// without a login of its own is written as the login it runs for. This is for what is about to
+/// be written: older lines keep what they say.
 pub fn check_by(by: &str) -> Result<()> {
     // Letters and digits at both ends, `also` between them.
     let part = |text: &str, also: &[u8]| {
@@ -184,7 +185,9 @@ pub fn check_by(by: &str) -> Result<()> {
             && bytes.iter().all(|byte| plain(byte) || also.contains(byte))
     };
     let spelt = by.split_once('@').is_some_and(|(login, host)| {
-        part(login, b"-_.") && host.contains('.') && host.split('.').all(|label| part(label, b"-"))
+        part(login.strip_suffix("[bot]").unwrap_or(login), b"-_.")
+            && host.contains('.')
+            && host.split('.').all(|label| part(label, b"-"))
     });
     if !spelt {
         bail!(
@@ -270,6 +273,14 @@ pub fn append_verdict(path: &Path, event: &VerdictEvent) -> Result<Recorded> {
             if known.maker != event.maker {
                 bail!(
                     "this review of request {request:?} is already recorded for another maker in {}",
+                    path.display()
+                );
+            }
+            // A line from before `by` had one spelling names nobody to compare with.
+            if known.by != event.by && check_by(&known.by).is_ok() {
+                bail!(
+                    "this review of request {request:?} is already recorded by {} in {}",
+                    known.by,
                     path.display()
                 );
             }

@@ -104,9 +104,22 @@ fn main() -> Result<()> {
                 request_id,
                 ..VerdictEvent::new(verdict, &by, now()?)?
             };
-            let again = match append_verdict(&events, &event)? {
-                Recorded::Appended => "",
-                Recorded::AlreadyRecorded => " already recorded",
+            let (by, again) = match append_verdict(&events, &event)? {
+                Recorded::Appended => (by, ""),
+                // The name in the journal, which an older line may spell otherwise.
+                Recorded::AlreadyRecorded => (
+                    load_events(&events)?
+                        .iter()
+                        .filter_map(Event::verdict)
+                        .find(|known| {
+                            known.request_id == event.request_id
+                                && known.session_id == event.session_id
+                                && known.base == event.base
+                                && known.tip == event.tip
+                        })
+                        .map_or(by, |known| known.by.clone()),
+                    " already recorded",
+                ),
             };
             let order = order_id.map(|id| format!(" for order {id}"));
             writeln!(

@@ -4,7 +4,12 @@ use std::process::Command;
 
 use caie::{Event, VerdictEvent, append_verdict, check_by, load_events};
 
-const REFUSED: [&str; 20] = [
+const REFUSED: [&str; 25] = [
+    "[bot]@git.example.org",
+    "ada[Bot]@git.example.org",
+    "ada[bot][bot]@git.example.org",
+    "ada[bot]x@git.example.org",
+    "ada@git.example.org[bot]",
     "",
     "ada",
     "ada@",
@@ -27,7 +32,8 @@ const REFUSED: [&str; 20] = [
     "ada/bob@git.example.org",
 ];
 
-const ACCEPTED: [&str; 4] = [
+const ACCEPTED: [&str; 5] = [
+    "renovate[bot]@git.example.org",
     "ada@git.example.org",
     "a@b.c",
     "ada-b_c.d2@forge-1.example.org",
@@ -120,4 +126,37 @@ fn the_command_says_the_expected_form() {
     assert!(said.contains("<login>@<forge host>"), "{said}");
     assert!(!dir.path().join("events.jsonl").exists());
     assert!(verdict("ada@git.example.org").status.success());
+}
+
+#[test]
+fn a_review_sent_again_is_answered_with_the_name_in_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, tip) = ("a".repeat(40), "b".repeat(40));
+    let verdict = |request: &str, by: &str| {
+        Command::new(env!("CARGO_BIN_EXE_caie"))
+            .current_dir(dir.path())
+            .args(["verdict", "LAND", "--by", by, "--events", "events.jsonl"])
+            .args(["--base", &base, "--tip", &tip, "--maker", "m"])
+            .args(["--session-id", "s", "--request-id", request])
+            .output()
+            .unwrap()
+    };
+    let journal = dir.path().join("events.jsonl");
+    assert!(verdict("r1", "ada@git.example.org").status.success());
+    let before = std::fs::read_to_string(&journal).unwrap();
+    let other = verdict("r1", "bob@git.example.org");
+    assert_eq!(other.status.code(), Some(1), "{other:?}");
+    let said = String::from_utf8_lossy(&other.stderr);
+    assert!(said.contains("recorded by ada@git.example.org"), "{said}");
+    assert_eq!(std::fs::read_to_string(&journal).unwrap(), before);
+
+    // A line from before the rule: a repeat is one, and names what the journal holds.
+    let old = before.replace("ada@git.example.org", "Reviewer One");
+    std::fs::write(&journal, &old).unwrap();
+    let again = verdict("r1", "bob@git.example.org");
+    assert!(again.status.success(), "{again:?}");
+    let said = String::from_utf8_lossy(&again.stdout);
+    assert!(said.contains("by Reviewer One ("), "{said}");
+    assert!(said.contains("already recorded"), "{said}");
+    assert_eq!(std::fs::read_to_string(&journal).unwrap(), old);
 }
