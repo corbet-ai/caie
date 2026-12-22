@@ -108,7 +108,7 @@ fn broken_lines_block_no_writer() {
         order_id: Some("o-3".into()),
         slice_id: Some("sl-3".into()),
         request_id: Some("req-4".into()),
-        ..VerdictEvent::new("LAND", "rev-a", 9).unwrap()
+        ..VerdictEvent::new("LAND", "rev-a@git.example.org", 9).unwrap()
     };
     assert_eq!(append_verdict(&path, &verdict).unwrap(), Recorded::Appended);
     let report = OutcomeEvent::from_report(

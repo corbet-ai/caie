@@ -18,10 +18,16 @@ what was asked for, `slice_id` one piece of it that lands, `request_id` one
 attempt at that piece.
 
 One verdict (`VerdictEvent`), handed in by the caller: verdict (`LAND` or
-`FIX`), reviewer (`by`, optional) and timestamp (`ts`). A verdict of a job also
+`FIX`), reviewer (`by`) and timestamp (`ts`). A verdict of a job also
 names `order_id`, `slice_id` and `request_id`, all three: rounds are counted per
 slice. `request_id` is the attempt that was reviewed, not the review job. A
 review outside a job names no order.
+
+`by` is `<login>@<forge host>` in lower case, as in `ada@git.example.org`; a
+program without a login of its own is written as the login it runs for, and
+`session_id` says which session it was. Writing refuses anything else, an empty
+`by` too (`check_by`, for other journals that name a person). Older lines are
+read as they are.
 
 Also optional, and only together and with `request_id`: the reviewed commits
 (`base` and `tip`) and the reviewer's `maker` and `session_id`. The shape is
@@ -52,7 +58,7 @@ itself, so `slice_closed: false` beside `landed_commit` is refused.
 ## Output
 
 One JSON line per event appended to a file and fsynced (`append_verdict`,
-`record_outcome`), with `by` omitted when empty. Writers take an exclusive lock
+`record_outcome`). Writers take an exclusive lock
 on `<file>.lock` and readers a shared one, so several processes may share one
 file.
 
@@ -105,7 +111,7 @@ either: it is kept, and new lines follow it.
 
 ## Command
 
-    caie verdict [<order-id>] LAND|FIX --by <reviewer> --events FILE
+    caie verdict [<order-id>] LAND|FIX --by <login>@<forge host> --events FILE
                  [--slice-id S --request-id R] [--base ID --tip ID --maker M --session-id S]
     caie outcome --events FILE [--from REPORT]
     caie list --events FILE [--json] [--bound]

@@ -16,7 +16,7 @@ fn bound(order: &str, verdict: &str, ts: u64) -> VerdictEvent {
         maker: Some("maker-b".into()),
         session_id: Some("session-7".into()),
         request_id: Some("req-1".into()),
-        ..VerdictEvent::new(verdict, "rev-a", ts).unwrap()
+        ..VerdictEvent::new(verdict, "rev-a@git.example.org", ts).unwrap()
     }
 }
 
@@ -175,7 +175,7 @@ fn a_request_stays_with_its_order_and_slice() {
 fn verdicts_without_a_request_append_as_before() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("events.jsonl");
-    let event = VerdictEvent::new("LAND", "rev-a", 1).unwrap();
+    let event = VerdictEvent::new("LAND", "rev-a@git.example.org", 1).unwrap();
     append_verdict(&path, &event).unwrap();
     append_verdict(&path, &event).unwrap();
     assert_eq!(load_verdicts(&path).unwrap().len(), 2);
@@ -205,7 +205,7 @@ fn a_job_verdict_names_order_slice_and_request() {
         order_id: Some("o-1".into()),
         slice_id: Some("sl-1".into()),
         request_id: Some("req-1".into()),
-        ..VerdictEvent::new("LAND", "rev-a", 1).unwrap()
+        ..VerdictEvent::new("LAND", "rev-a@git.example.org", 1).unwrap()
     };
     let with = |of: &VerdictEvent, change: fn(&mut VerdictEvent)| {
         let mut event = of.clone();
@@ -224,7 +224,7 @@ fn a_job_verdict_names_order_slice_and_request() {
     }
     assert!(!path.exists());
 
-    let outside = VerdictEvent::new("FIX", "rev-a", 2).unwrap();
+    let outside = VerdictEvent::new("FIX", "rev-a@git.example.org", 2).unwrap();
     append_verdict(&path, &outside).unwrap();
     append_verdict(&path, &ids_only).unwrap();
     assert!(!ids_only.is_bound() && !outside.is_bound());
@@ -249,7 +249,8 @@ fn a_recorded_review_keeps_its_maker() {
 fn unbound_job_verdicts_are_all_kept() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("events.jsonl");
-    for (by, verdict) in [("rev-a", "LAND"), ("rev-b", "LAND"), ("rev-b", "FIX")] {
+    let (one, two) = ("rev-a@git.example.org", "rev-b@git.example.org");
+    for (by, verdict) in [(one, "LAND"), (two, "LAND"), (two, "FIX")] {
         let event = VerdictEvent {
             order_id: Some("o-1".into()),
             slice_id: Some("sl-1".into()),

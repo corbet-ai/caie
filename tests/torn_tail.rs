@@ -20,7 +20,7 @@ fn next() -> VerdictEvent {
         order_id: Some("o-2".into()),
         slice_id: Some("sl-2".into()),
         request_id: Some("r-2".into()),
-        ..VerdictEvent::new("FIX", "rev-a", 2).unwrap()
+        ..VerdictEvent::new("FIX", "rev-a@git.example.org", 2).unwrap()
     }
 }
 

@@ -55,6 +55,18 @@ fn a_half_bound_verdict_is_refused_when_new_and_unbound_when_old() {
 }
 
 #[test]
+fn another_spelling_of_by_fails_schema_and_writer_and_stays_readable() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = file("examples/verdict-event.by.invalid.json");
+    let example: Value = serde_json::from_str(&text).unwrap();
+    assert!(!schema("verdict-event.schema.json").is_valid(&example));
+    let new: VerdictEvent = serde_json::from_str(&text).unwrap();
+    assert!(append_verdict(&dir.path().join("new.jsonl"), &new).is_err());
+    let old = load_verdicts(&journal(dir.path(), &text)).unwrap();
+    assert_eq!(old[0].by, "reviewer-a");
+}
+
+#[test]
 fn a_job_verdict_without_its_slice_fails_schema_and_writer() {
     let dir = tempfile::tempdir().unwrap();
     let text = file("examples/verdict-event.no-slice.invalid.json");

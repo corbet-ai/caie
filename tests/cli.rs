@@ -46,7 +46,7 @@ fn verdicts_are_written_and_listed_as_bound_or_not() {
             "o-1",
             "LAND",
             "--by",
-            "rev-a",
+            "rev-a@git.example.org",
             "--events",
             "events.jsonl",
             "--slice-id",
@@ -64,7 +64,7 @@ fn verdicts_are_written_and_listed_as_bound_or_not() {
             "o-2",
             "FIX",
             "--by",
-            "rev-b",
+            "rev-b@git.example.org",
             "--events",
             "events.jsonl",
             "--base",
@@ -109,7 +109,13 @@ fn verdicts_are_written_and_listed_as_bound_or_not() {
 #[test]
 fn a_review_outside_a_job_names_no_order() {
     let dir = tempfile::tempdir().unwrap();
-    let args = ["LAND", "--by", "rev-a", "--events", "events.jsonl"];
+    let args = [
+        "LAND",
+        "--by",
+        "rev-a@git.example.org",
+        "--events",
+        "events.jsonl",
+    ];
     let said = ok(dir.path(), &[&["verdict"][..], &args].concat(), "");
     assert!(said.starts_with("verdict LAND by rev-a"), "{said}");
     let rows = listed(dir.path(), &[]);
@@ -160,7 +166,7 @@ fn a_disagreement_is_shown_and_another_slice_is_named() {
         "o-1",
         "FIX",
         "--by",
-        "r",
+        "r@git.example.org",
         "--events",
         "events.jsonl",
     ];
@@ -203,7 +209,14 @@ fn old_and_broken_lines_are_listed_not_fatal() {
 #[test]
 fn refusals_write_nothing() {
     let dir = tempfile::tempdir().unwrap();
-    let verdict = ["verdict", "LAND", "--by", "r", "--events", "events.jsonl"];
+    let verdict = [
+        "verdict",
+        "LAND",
+        "--by",
+        "r@git.example.org",
+        "--events",
+        "events.jsonl",
+    ];
     let mut half = verdict.to_vec();
     half.extend(["--base", BASE, "--tip", TIP]);
     let output = caie(dir.path(), &half, "");
@@ -245,7 +258,7 @@ fn an_unfinished_line_is_named_on_standard_error() {
         "verdict",
         "LAND",
         "--by",
-        "rev-a",
+        "rev-a@git.example.org",
         "--events",
         "events.jsonl",
     ];
@@ -271,7 +284,8 @@ fn a_failed_write_leaves_the_journal_as_it_was() {
     let output = Command::new("bash")
         .args(["-c", r#"trap "" XFSZ; ulimit -f 1; exec "$0" "$@""#])
         .arg(env!("CARGO_BIN_EXE_caie"))
-        .args(["verdict", "LAND", "--by", &"r".repeat(200)])
+        .args(["verdict", "LAND", "--by"])
+        .arg(format!("{}@git.example.org", "r".repeat(200)))
         .args(["--events", "events.jsonl"])
         .current_dir(dir.path())
         .output()

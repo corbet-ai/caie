@@ -29,7 +29,7 @@ enum Command {
         /// The order reviewed, then LAND or FIX; a job also gives --slice-id and --request-id
         #[arg(required = true, num_args = 1..=2, value_name = "[ORDER_ID] VERDICT")]
         what: Vec<String>,
-        /// Reviewer
+        /// Reviewer, as <login>@<forge host> in lower case
         #[arg(long)]
         by: String,
         /// Piece of the order that was reviewed

@@ -42,6 +42,8 @@ pub struct VerdictEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slice_id: Option<String>,
     pub verdict: String,
+    /// Who reviewed, as `<login>@<forge host>` ([`check_by`]); older lines may hold anything or
+    /// nothing.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub by: String,
     pub ts: u64,
@@ -102,6 +104,7 @@ impl VerdictEvent {
     /// The rules a new verdict meets before it is written.
     pub fn validate(&self) -> Result<()> {
         self.check_readable()?;
+        check_by(&self.by)?;
         match (&self.order_id, &self.slice_id, &self.request_id) {
             (Some(_), Some(_), Some(_)) | (None, None, _) => {}
             (Some(_), _, _) => bail!(
@@ -166,6 +169,29 @@ impl VerdictEvent {
         }
         check_verdict(&self.verdict)
     }
+}
+
+/// Refuse any spelling of a person or program but `<login>@<forge host>` in lower case, as in
+/// `ada@git.example.org`. A program without a login of its own is written as the login it runs
+/// for. This is for what is about to be written: older lines keep what they say.
+pub fn check_by(by: &str) -> Result<()> {
+    // Letters and digits at both ends, `also` between them.
+    let part = |text: &str, also: &[u8]| {
+        let plain = |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+        let bytes = text.as_bytes();
+        bytes.first().is_some_and(plain)
+            && bytes.last().is_some_and(plain)
+            && bytes.iter().all(|byte| plain(byte) || also.contains(byte))
+    };
+    let spelt = by.split_once('@').is_some_and(|(login, host)| {
+        part(login, b"-_.") && host.contains('.') && host.split('.').all(|label| part(label, b"-"))
+    });
+    if !spelt {
+        bail!(
+            "by must be <login>@<forge host> in lower case, as in ada@git.example.org, got {by:?}"
+        );
+    }
+    Ok(())
 }
 
 fn check_verdict(verdict: &str) -> Result<()> {
@@ -694,12 +720,20 @@ mod tests {
     fn append_and_load_roundtrip_and_bad_verdict_rejected() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("events.jsonl");
-        append_verdict(&path, &VerdictEvent::new("LAND", "rev-a", 100).unwrap()).unwrap();
-        append_verdict(&path, &VerdictEvent::new("FIX", "rev-b", 110).unwrap()).unwrap();
+        append_verdict(
+            &path,
+            &VerdictEvent::new("LAND", "rev-a@git.example.org", 100).unwrap(),
+        )
+        .unwrap();
+        append_verdict(
+            &path,
+            &VerdictEvent::new("FIX", "rev-b@git.example.org", 110).unwrap(),
+        )
+        .unwrap();
         let rows = load_verdicts(&path).unwrap();
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].verdict, "LAND");
-        assert!(VerdictEvent::new("MAYBE", "x", 1).is_err());
+        assert!(VerdictEvent::new("MAYBE", "x@git.example.org", 1).is_err());
         assert!(
             load_verdicts(&dir.path().join("missing.jsonl"))
                 .unwrap()

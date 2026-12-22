@@ -27,7 +27,7 @@ fn append_waits_for_the_lock_holder() {
     let (done, finished) = mpsc::channel();
     let path = journal.clone();
     let writer = thread::spawn(move || {
-        let event = VerdictEvent::new("LAND", "rev-a", 1).unwrap();
+        let event = VerdictEvent::new("LAND", "rev-a@git.example.org", 1).unwrap();
         append_verdict(&path, &event).unwrap();
         done.send(()).unwrap();
     });
@@ -47,7 +47,7 @@ fn append_waits_for_the_lock_holder() {
 fn load_waits_for_the_lock_holder() {
     let dir = tempfile::tempdir().unwrap();
     let journal = dir.path().join("events.jsonl");
-    let event = VerdictEvent::new("LAND", "rev-a", 1).unwrap();
+    let event = VerdictEvent::new("LAND", "rev-a@git.example.org", 1).unwrap();
     append_verdict(&journal, &event).unwrap();
     let held = hold_exclusive(&dir.path().join("events.jsonl.lock"));
 
@@ -71,7 +71,7 @@ fn a_symlink_and_its_target_share_one_lock() {
 
     let lock = std::fs::File::create(dir.path().join("real/events.jsonl.lock")).unwrap();
     lock.lock().unwrap();
-    let event = VerdictEvent::new("LAND", "rev-a", 1).unwrap();
+    let event = VerdictEvent::new("LAND", "rev-a@git.example.org", 1).unwrap();
     let writer = std::thread::spawn({
         let link = link.clone();
         move || append_verdict(&link, &event).unwrap()
