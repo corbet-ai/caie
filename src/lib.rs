@@ -105,6 +105,24 @@ impl VerdictEvent {
     pub fn validate(&self) -> Result<()> {
         self.check_readable()?;
         check_by(&self.by)?;
+        // A flattened extra key with a known name (or `event`) overwrites it on read-back.
+        check_extra(
+            &self.extra,
+            &[
+                "event",
+                "order_id",
+                "slice_id",
+                "verdict",
+                "by",
+                "ts",
+                "base",
+                "tip",
+                "maker",
+                "session_id",
+                "request_id",
+            ],
+            "verdict",
+        )?;
         match (&self.order_id, &self.slice_id, &self.request_id) {
             (Some(_), Some(_), Some(_)) | (None, None, _) => {}
             (Some(_), _, _) => bail!(
@@ -193,6 +211,17 @@ pub fn check_by(by: &str) -> Result<()> {
         bail!(
             "by must be <login>@<forge host> in lower case, as in ada@git.example.org, got {by:?}"
         );
+    }
+    Ok(())
+}
+
+pub(crate) fn check_extra(
+    extra: &Map<String, Value>,
+    forbidden: &[&str],
+    kind: &str,
+) -> Result<()> {
+    if let Some(field) = forbidden.iter().find(|field| extra.contains_key(**field)) {
+        bail!("{kind} extra must not hold field {field:?}");
     }
     Ok(())
 }
@@ -433,7 +462,7 @@ pub fn counting_outcomes(events: &[Event]) -> BTreeMap<&str, &OutcomeEvent> {
 }
 
 /// Set `disagreement` on every outcome whose request has a `FIX` beside a `LAND` or a landing,
-/// among all verdicts in `events` and the one the report names, in whatever order they came.
+/// among all verdicts in `events` and all its reports, in whatever order they came.
 /// A mark already there stays. [`load_events`] does this for one file; call it again after
 /// joining the events of two.
 pub fn mark_disagreements(events: &mut [Event]) {
@@ -445,24 +474,29 @@ pub fn mark_disagreements(events: &mut [Event]) {
             *land |= verdict.verdict == "LAND";
         }
     }
-    for event in events {
-        let Event::Outcome(outcome) = event else {
-            continue;
-        };
-        let (mut fix, mut land) = said.get(&outcome.request_id).copied().unwrap_or_default();
-        if let Some(review) = &outcome.review {
-            fix |= review.verdict == "FIX";
-            land |= review.verdict == "LAND";
+    for event in events.iter() {
+        if let Event::Outcome(outcome) = event {
+            let (fix, land) = said.entry(outcome.request_id.clone()).or_default();
+            let word = outcome
+                .review
+                .as_ref()
+                .map(|review| review.verdict.as_str());
+            *fix |= word == Some("FIX");
+            *land |= word == Some("LAND") || outcome.landed_commit.is_some();
         }
-        outcome.disagreement |= fix && (land || outcome.landed_commit.is_some());
+    }
+    for event in events {
+        if let Event::Outcome(outcome) = event {
+            let (fix, land) = said.get(&outcome.request_id).copied().unwrap_or_default();
+            outcome.disagreement |= fix && land;
+        }
     }
 }
 
 /// Load every event from `path`, in file order (empty when the file does not exist).
 pub fn load_events(path: &Path) -> Result<Vec<Event>> {
     let path = &resolve(path);
-    let _lock = lock_shared(path)?;
-    let (mut events, unfinished) = read_events(path)?;
+    let (mut events, unfinished) = under_shared_lock(path, || read_events(path))?;
     mark_disagreements(&mut events);
     if unfinished > 0 {
         eprintln!(
@@ -653,6 +687,19 @@ fn lock_shared(journal: &Path) -> Result<Option<File>> {
     Ok(Some(file))
 }
 
+/// Run `read` while no writer of `journal` is at work. A first writer may make the lock
+/// file while an unlocked read is under way: then it is read again, under the lock.
+fn under_shared_lock<T>(journal: &Path, mut read: impl FnMut() -> Result<T>) -> Result<T> {
+    let held = lock_shared(journal)?;
+    let got = read()?;
+    if held.is_none()
+        && let Some(_held) = lock_shared(journal)?
+    {
+        return read();
+    }
+    Ok(got)
+}
+
 /// The journal's bytes, empty when it does not exist. The caller holds the lock.
 fn read_journal(path: &Path) -> Result<Vec<u8>> {
     match std::fs::read(path) {
@@ -726,6 +773,125 @@ fn append_line(path: &Path, line: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_the_first_writer_overtook_is_made_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        let mut reads = 0;
+        let got = under_shared_lock(&path, || {
+            reads += 1;
+            if reads == 1 {
+                // the first writer arrives during the read
+                drop(lock_exclusive(&path)?);
+            } else if reads == 2 {
+                assert!(
+                    OpenOptions::new()
+                        .append(true)
+                        .open(beside(&path, ".lock"))
+                        .unwrap()
+                        .try_lock()
+                        .is_err()
+                );
+            }
+            Ok(reads)
+        });
+        assert_eq!(got.unwrap(), 2);
+        // With the lock file there, or no writer at all, once is enough.
+        let mut reads = 0;
+        assert_eq!(
+            under_shared_lock(&path, || {
+                reads += 1;
+                Ok(7)
+            })
+            .unwrap(),
+            7
+        );
+        assert_eq!(reads, 1);
+        let mut reads = 0;
+        under_shared_lock(&dir.path().join("other.jsonl"), || {
+            reads += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(reads, 1);
+    }
+
+    #[test]
+    fn a_verdict_that_would_read_as_another_kind_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        let mut verdict = VerdictEvent::new("LAND", "a@git.example.org", 1).unwrap();
+        verdict.extra.insert("note".into(), "kept".into());
+        verdict.extra.insert("version".into(), 1.into());
+        append_verdict(&path, &verdict).unwrap();
+        verdict.extra.insert("event".into(), "verdict".into());
+        assert!(append_verdict(&path, &verdict).is_err());
+        assert_eq!(load_events(&path).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn extra_cannot_shadow_known_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        let mut verdict = VerdictEvent::new("LAND", "a@git.example.org", 1).unwrap();
+        verdict.extra.insert("verdict".into(), "FIX".into());
+        assert!(append_verdict(&path, &verdict).is_err());
+        assert!(load_events(&path).unwrap().is_empty());
+
+        let id = "1".repeat(40);
+        let report = format!(
+            r#"{{"version":1,"order_id":"o","slice_id":"s","request_id":"r","landed_commit":"{id}","review":{{"verdict":"LAND","base":"{id}","tip":"{id}","note":"kept"}},"note":"kept"}}"#
+        );
+        let mut outcome = OutcomeEvent::from_report(&report).unwrap();
+        outcome.extra.insert("event".into(), "verdict".into());
+        assert!(record_outcome(&path, &outcome, 1).is_err());
+        outcome.extra.remove("event");
+        outcome
+            .extra
+            .insert("landed_commit".into(), id.clone().into());
+        assert!(record_outcome(&path, &outcome, 1).is_err());
+        outcome.extra.remove("landed_commit");
+        outcome
+            .review
+            .as_mut()
+            .unwrap()
+            .extra
+            .insert("verdict".into(), "FIX".into());
+        assert!(record_outcome(&path, &outcome, 1).is_err());
+        assert!(load_events(&path).unwrap().is_empty());
+
+        outcome.review.as_mut().unwrap().extra.remove("verdict");
+        record_outcome(&path, &outcome, 1).unwrap();
+        assert_eq!(load_events(&path).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_fix_of_one_report_and_the_landing_of_another_disagree() {
+        let report = |extra: &str| {
+            let text = format!(
+                r#"{{"version":1,"order_id":"o","slice_id":"s","request_id":"r",{extra}}}"#
+            );
+            Event::Outcome(OutcomeEvent::from_report(&text).unwrap())
+        };
+        let id = "1".repeat(40);
+        let landed = format!(r#""landed_commit":"{id}""#);
+        let refused = |word: &str| {
+            format!(
+                r#""not_landed_reason":"x","review":{{"verdict":"{word}","base":"{id}","tip":"{id}"}}"#
+            )
+        };
+        for (word, disagreed) in [("FIX", true), ("LAND", false)] {
+            let mut events = [report(&refused(word)), report(&landed)];
+            mark_disagreements(&mut events);
+            for event in &events {
+                let Event::Outcome(outcome) = event else {
+                    unreachable!()
+                };
+                assert_eq!(outcome.disagreement, disagreed, "{word}");
+            }
+        }
+    }
 
     #[test]
     fn append_and_load_roundtrip_and_bad_verdict_rejected() {

@@ -151,6 +151,25 @@ impl OutcomeEvent {
                 self.event
             );
         }
+        // A flattened extra key with a known name overwrites it on read-back.
+        crate::check_extra(
+            &self.extra,
+            &[
+                "version",
+                "event",
+                "request_id",
+                "order_id",
+                "slice_id",
+                "review",
+                "check",
+                "landed_commit",
+                "not_landed_reason",
+                "slice_closed",
+                "disagreement",
+                "ts",
+            ],
+            "outcome",
+        )?;
         check_request_id(&self.request_id)?;
         for (field, value) in [("order_id", &self.order_id), ("slice_id", &self.slice_id)] {
             if value.trim().is_empty() {
@@ -161,6 +180,7 @@ impl OutcomeEvent {
             check_verdict(&review.verdict)?;
             check_commit_id("review base", &review.base)?;
             check_commit_id("review tip", &review.tip)?;
+            crate::check_extra(&review.extra, &["verdict", "base", "tip"], "review")?;
         }
         match (&self.landed_commit, &self.not_landed_reason) {
             (Some(commit), None) => check_commit_id("landed_commit", commit)?,

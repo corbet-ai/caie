@@ -149,3 +149,17 @@ fn invalid_outcomes_fail_schema_and_reader() {
         assert!(matches!(&read[..], [Event::Broken(_)]), "{name}: {read:?}");
     }
 }
+
+#[test]
+fn verdict_schema_forbids_event_field() {
+    let schema = schema("verdict-event.schema.json");
+    let valid: Value = serde_json::from_str(&file("examples/verdict-event.valid.json")).unwrap();
+    for bad in [Value::from("verdict"), Value::Null] {
+        let mut value = valid.clone();
+        value["event"] = bad;
+        assert!(!schema.is_valid(&value), "{value}");
+    }
+    let mut kept = valid;
+    kept["note"] = "kept".into();
+    assert!(schema.is_valid(&kept));
+}

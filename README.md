@@ -72,7 +72,7 @@ A symlinked journal is locked and written where it points.
 A bound verdict is recorded once: the same request, session,
 `base`, `tip` and verdict again writes nothing (`ts` is not compared), and the
 other verdict for them is refused, as is another `order_id`, `slice_id`, `maker`
-or `by`; the refusal names the reviewer the journal holds. A line whose `by` is
+or `by` (which names the reviewer the journal holds). A line whose `by` is
 from before its one spelling is not compared, and a repeat names what it says.
 Another session on the same request is a second review and is kept. Unbound
 verdicts are all appended.
@@ -115,7 +115,7 @@ either: it is kept, and new lines follow it.
 ## Command
 
     caie verdict [<order-id>] LAND|FIX --by <login>@<forge host> --events FILE
-                 [--slice-id S --request-id R] [--base ID --tip ID --maker M --session-id S]
+                 [--slice-id S] [--request-id R] [--base ID --tip ID --maker M --session-id S]
     caie outcome --events FILE [--from REPORT]
     caie list --events FILE [--json] [--bound]
 
