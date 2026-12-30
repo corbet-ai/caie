@@ -298,6 +298,34 @@ fn the_command_takes_reports_and_outboxes_and_names_what_it_leaves_out() {
         why.contains("not recorded: piece digest is missing"),
         "{why}"
     );
+    // Reports of the factory may stand among the lines. One that takes a landing back is named,
+    // and keeps nothing else out.
+    let landed = json!({"version": 1, "order_id": "o", "slice_id": "s", "request_id": "r-9",
+        "landed_commit": "a".repeat(40)});
+    let taken_back = json!({"version": 1, "order_id": "o", "slice_id": "s", "request_id": "r-9",
+        "event": "outcome", "not_landed_reason": "red"});
+    let gave_up = json!({"version": 1, "order_id": "o", "slice_id": "s", "request_id": "r-10",
+        "not_landed_reason": "red"});
+    std::fs::write(
+        &mixed,
+        json!([
+            value("examples/judged-event.valid.json"),
+            landed,
+            taken_back,
+            gave_up
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    let (code, said, why) = record(&mixed);
+    assert_eq!(
+        (code, &*said),
+        (1, "judged: 2 recorded, 1 already recorded\n")
+    );
+    assert!(
+        why.contains("a recorded landing is never taken back"),
+        "{why}"
+    );
 
     let out = caie(&["list", "--events", journal]);
     let listed = String::from_utf8(out.stdout).unwrap();
@@ -308,5 +336,5 @@ fn the_command_takes_reports_and_outboxes_and_names_what_it_leaves_out() {
         ["example-web/pagegate", "example-web/pagegate:page/landing"]
     );
     assert_eq!(first[5..], ["0f8a.1", "failed", "contrast (model)"]);
-    assert_eq!(listed.lines().count(), 4);
+    assert_eq!(listed.lines().count(), 6);
 }

@@ -1,4 +1,4 @@
-//! Taking in what the gates of other programs wrote down: files, folders, standard input.
+//! Taking in what other programs wrote down about a piece of work: files, folders, standard input.
 
 use std::io::{Read, stdin};
 use std::path::{Path, PathBuf};
@@ -6,9 +6,13 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-use crate::{JudgedEvent, Recorded, is_envelope, judged_in_media, record_judged};
+use crate::outcome::OUTCOME_EVENT;
+use crate::{
+    JudgedEvent, OutcomeEvent, Recorded, is_envelope, judged_in_media, record_judged,
+    record_outcome,
+};
 
-/// What [`take_judged`] did.
+/// What [`take`] did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Taken {
     pub recorded: usize,
@@ -18,25 +22,56 @@ pub struct Taken {
     pub refused: Vec<String>,
 }
 
-/// Record in the journal `events` every judged line at `from`: a file that holds one JSON value,
-/// a list of them or one after the other, a folder of `.json` files, or standard input (`None`
-/// or `-`). Events of the media family count as well ([`judged_in_media`]). `now` stamps a line
-/// that has no `ts`.
-pub fn take_judged(events: &Path, from: Option<&Path>, now: u64) -> Result<Taken> {
-    let (theirs, ours): (Vec<Value>, Vec<Value>) = values(from)?.into_iter().partition(is_envelope);
+/// Record in the journal `events` what `from` says about pieces of work: the lines of quality gates,
+/// the events of the media family ([`judged_in_media`]) and the factory's reports of how an attempt
+/// ended. They may stand mixed. `from` is a file that holds one JSON value, a list of them or one
+/// after the other, a folder of `.json` files, or standard input (`None` or `-`). `now` stamps a
+/// line that has no `ts`.
+pub fn take(events: &Path, from: Option<&Path>, now: u64) -> Result<Taken> {
     let mut taken = Taken::default();
-    let mut lines = Vec::new();
-    let read = ours.into_iter().map(JudgedEvent::from_value);
-    for judged in read.chain(judged_in_media(&theirs)) {
-        match judged {
-            Ok(judged) => lines.push(judged),
+    let (mut media, mut judged, mut outcomes) = (Vec::new(), Vec::new(), Vec::new());
+    for value in values(from)? {
+        if is_envelope(&value) {
+            media.push(value);
+            continue;
+        }
+        let read = if is_outcome(&value) {
+            OutcomeEvent::from_value(value).map(|outcome| outcomes.push(outcome))
+        } else {
+            JudgedEvent::from_value(value).map(|line| judged.push(line))
+        };
+        if let Err(why) = read {
+            taken.refused.push(format!("{why:#}"));
+        }
+    }
+    for line in judged_in_media(&media) {
+        match line {
+            Ok(line) => judged.push(line),
             Err(why) => taken.refused.push(format!("{why:#}")),
         }
     }
-    let done = record_judged(events, &lines, now)?;
+    let mut done = record_judged(events, &judged, now)?;
+    for outcome in &outcomes {
+        // One report that contradicts the journal keeps none of the others out.
+        match record_outcome(events, outcome, now) {
+            Ok(recorded) => done.push(recorded),
+            Err(why) => taken.refused.push(format!("{why:#}")),
+        }
+    }
     taken.recorded = done.iter().filter(|d| **d == Recorded::Appended).count();
     taken.already = done.len() - taken.recorded;
     Ok(taken)
+}
+
+/// A report of the factory. It need not carry `event`, so the two things only it can say count
+/// too.
+fn is_outcome(value: &Value) -> bool {
+    match value.get("event") {
+        Some(event) => event == OUTCOME_EVENT,
+        None => ["landed_commit", "not_landed_reason"]
+            .iter()
+            .any(|field| value.get(field).is_some()),
+    }
 }
 
 /// The text of a file, or of standard input for `None` and `-`.

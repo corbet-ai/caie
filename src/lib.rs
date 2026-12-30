@@ -1,5 +1,5 @@
 //! `caie`: the events of one journal. Reviewer verdicts (`LAND`/`FIX`) per order, joined by
-//! `cai report`, the final outcome of each attempt as the factory reports it, and what quality
+//! `cai result report`, the final outcome of each attempt as the factory reports it, and what quality
 //! gates say about pieces of any kind.
 //!
 //! Writers and readers of one journal meet at `<journal>.lock`, so several processes may share it.
@@ -27,7 +27,7 @@ mod judged;
 mod media;
 mod outcome;
 
-pub use intake::{Taken, read_text, take_judged};
+pub use intake::{Taken, read_text, take};
 pub use judged::{
     Cause, CheckResult, Gate, GateCheck, JUDGED_VERSION, Judge, JudgeKind, JudgeModel, JudgedEvent,
     Judgement, MadeBy, Part, Piece, Reason, counting_judged,

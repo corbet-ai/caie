@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use caie::{
     Cause, Event, Judgement, OutcomeEvent, Recorded, VerdictEvent, append_verdict, load_events,
-    read_text, record_outcome, take_judged,
+    read_text, record_outcome, take,
 };
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
@@ -66,8 +66,8 @@ enum Command {
     /// Record what quality gates say about pieces of work
     ///
     /// A gate writes one JSON object per piece (schemas/judged-event.schema.json). Events of the
-    /// media family (cgs.round.judged and the two around it) are taken as they are. What is
-    /// already recorded writes nothing.
+    /// media family (cgs.round.judged and the two around it) are taken as they are, and so are
+    /// reports of the factory that stand among them. What is already recorded writes nothing.
     Judged {
         #[arg(long, value_name = "FILE")]
         events: PathBuf,
@@ -152,7 +152,7 @@ fn main() -> Result<()> {
             writeln!(out, "outcome of request {} {done}", report.request_id)?;
         }
         Command::Judged { events, from } => {
-            let taken = take_judged(&events, from.as_deref(), now()?)?;
+            let taken = take(&events, from.as_deref(), now()?)?;
             for why in &taken.refused {
                 eprintln!("not recorded: {why}");
             }

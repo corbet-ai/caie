@@ -121,7 +121,7 @@ impl OutcomeEvent {
         Self::from_value(value)
     }
 
-    fn from_value(value: Value) -> Result<Self> {
+    pub(crate) fn from_value(value: Value) -> Result<Self> {
         // The version comes first: another version may mean other shapes for the same names.
         let version = value.get("version");
         if version.and_then(Value::as_u64) != Some(u64::from(OUTCOME_VERSION)) {

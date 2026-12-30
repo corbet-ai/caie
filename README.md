@@ -5,7 +5,7 @@
 <!-- ccid:security:end -->
 
 Events: the events of the `cai` family, appended as JSON lines: reviewer
-verdicts (`LAND`/`FIX`) per order, joined by `cai report`, the final outcome
+verdicts (`LAND`/`FIX`) per order, joined by `cai result report`, the final outcome
 of each attempt as the factory reports it, and what quality gates say about
 pieces of any kind.
 
@@ -98,8 +98,8 @@ the digest of a piece whose bytes nobody kept (then `piece.id` names it).
 ## Output
 
 One JSON line per event appended to a file and fsynced (`append_verdict`,
-`record_outcome`, `record_judged`; `take_judged` reads the judged lines of a
-file, a folder or standard input first). Writers take an exclusive lock
+`record_outcome`, `record_judged`; `take` reads the judged lines and the
+outcome reports of a file, a folder or standard input first). Writers take an exclusive lock
 on `<file>.lock` and readers a shared one, so several processes may share one
 file.
 
@@ -167,8 +167,8 @@ either: it is kept, and new lines follow it.
 
 `outcome` reads the factory's report from a file or standard input. `judged`
 reads what gates wrote: a file with one or more JSON values, a folder of `.json`
-files (an outbox of the media family, too) or standard input. What it cannot
-read is named, the rest is recorded, and the exit status is 1. `list`
+files (an outbox of the media family, too) or standard input. Outcome reports
+may stand among them. What it cannot read is named, the rest is recorded, and the exit status is 1. `list`
 prints one tab-separated line per event, or with `--json` an array in which each
 verdict also carries `bound`; `--bound` lists only verdicts bound to a commit.
 Exit status: 0 done, 1 refused or failed, 2 wrong arguments.
