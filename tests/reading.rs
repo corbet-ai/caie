@@ -43,6 +43,7 @@ fn kind(event: &Event) -> &'static str {
         Event::Outcome(_) => "outcome",
         Event::OldVerdict(_) => "old verdict",
         Event::OldOutcome(_) => "old outcome",
+        Event::Judged(_) => "judged",
         Event::Broken(_) => "broken",
     }
 }

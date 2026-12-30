@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://corbet.ch/schemas/cai/judged-event.schema.json",
+  "title": "caie JudgedEvent (events.jsonl line)",
+  "description": "What one quality gate says about one piece of work, whatever the piece is. The gate judges, this line records it. Of all lines of one gate about one digest (and one target) the last counts. Unknown fields are kept.",
+  "type": "object",
+  "required": ["event", "version", "gate", "judge", "piece", "result"],
+  "additionalProperties": true,
+  "properties": {
+    "event": { "const": "judged" },
+    "version": { "const": 1 },
+    "ts": {
+      "description": "Seconds since 1970; set when the line is recorded, unless the gate already says.",
+      "type": "integer",
+      "minimum": 0
+    },
+    "gate": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "$ref": "#/$defs/word" },
+        "commit": { "$ref": "#/$defs/commit_id" }
+      }
+    },
+    "judge": { "$ref": "#/$defs/judge" },
+    "piece": {
+      "type": "object",
+      "required": ["place", "type"],
+      "properties": {
+        "place": {
+          "description": "Whose words `type` is made of, as in org/repository.",
+          "$ref": "#/$defs/word"
+        },
+        "type": {
+          "description": "The family's own word for the kind of piece, or a path of words. No list of them is kept here.",
+          "$ref": "#/$defs/word"
+        },
+        "digest": {
+          "description": "Of a file, the hash of its bytes. Of a folder, the hash of its sorted `sha256sum` lines (`<hash>  <path>`).",
+          "$ref": "#/$defs/digest"
+        },
+        "id": {
+          "description": "The gate's own id of a piece whose bytes nobody kept.",
+          "$ref": "#/$defs/word"
+        },
+        "previous": {
+          "description": "Digest of the version this one replaced.",
+          "$ref": "#/$defs/digest"
+        }
+      }
+    },
+    "result": {
+      "description": "void says nothing about the maker: the order or the gate was at fault, or a check the gate cannot do without is unproven.",
+      "enum": ["passed", "failed", "void"]
+    },
+    "reasons": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/reason" }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "result"],
+        "properties": {
+          "id": { "$ref": "#/$defs/word" },
+          "result": {
+            "description": "unproven: nobody could tell. Never a failure.",
+            "enum": ["passed", "failed", "unproven"]
+          },
+          "judge": {
+            "description": "Who judged this one, where it was not the judge of the line.",
+            "$ref": "#/$defs/judge"
+          }
+        }
+      }
+    },
+    "request_id": {
+      "description": "The request (one attempt) that made the piece, where a model was asked through cai.",
+      "type": "string",
+      "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
+    },
+    "made_by": {
+      "description": "Who made the piece, as far as the gate was told. Never a guess.",
+      "type": "object",
+      "anyOf": [{ "required": ["maker"] }, { "required": ["model"] }, { "required": ["session_id"] }],
+      "properties": {
+        "maker": { "$ref": "#/$defs/word" },
+        "model": { "$ref": "#/$defs/word" },
+        "session_id": { "$ref": "#/$defs/word" }
+      }
+    },
+    "parts": {
+      "description": "What the verdict rests on and only the gate knows: the design a page was held against, the set of checks.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["role", "id"],
+        "properties": {
+          "role": { "$ref": "#/$defs/word" },
+          "id": { "$ref": "#/$defs/word" },
+          "commit": { "$ref": "#/$defs/commit_id" }
+        }
+      }
+    },
+    "target": {
+      "description": "What the piece was judged for, where the same bytes can pass for one use and fail for another.",
+      "$ref": "#/$defs/word"
+    },
+    "from_event": {
+      "description": "The event of another family this line was taken from. Only such a line may lack the gate's commit or the digest.",
+      "$ref": "#/$defs/word"
+    }
+  },
+  "allOf": [
+    {
+      "if": { "required": ["from_event"] },
+      "then": {
+        "properties": { "piece": { "anyOf": [{ "required": ["digest"] }, { "required": ["id"] }] } }
+      },
+      "else": {
+        "properties": {
+          "gate": { "required": ["commit"] },
+          "piece": { "required": ["digest"] }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "result": { "const": "passed" } } },
+      "then": { "properties": { "reasons": { "maxItems": 0 } } }
+    },
+    {
+      "if": { "properties": { "result": { "const": "failed" } } },
+      "then": {
+        "required": ["reasons"],
+        "properties": {
+          "reasons": { "contains": { "properties": { "cause": { "const": "model" } } } }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "result": { "const": "void" } } },
+      "then": {
+        "required": ["reasons"],
+        "properties": {
+          "reasons": { "contains": { "properties": { "cause": { "enum": ["ours", "stop"] } } } }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "word": {
+      "type": "string",
+      "pattern": "^[^\\s\\p{Cc}](?:[^\\p{Cc}]*[^\\s\\p{Cc}])?$"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "commit_id": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "judge": {
+      "oneOf": [
+        { "enum": ["code", "person"] },
+        {
+          "type": "object",
+          "required": ["maker", "model"],
+          "additionalProperties": false,
+          "properties": {
+            "maker": { "$ref": "#/$defs/word" },
+            "model": { "$ref": "#/$defs/word" }
+          }
+        }
+      ]
+    },
+    "reason": {
+      "type": "object",
+      "required": ["code", "cause"],
+      "properties": {
+        "code": { "$ref": "#/$defs/word" },
+        "cause": {
+          "description": "Whose fault it is: model, the maker's; ours, that of the order, the gate or our own code; stop, rights or safety, the piece goes to a person.",
+          "enum": ["model", "ours", "stop"]
+        },
+        "check": { "$ref": "#/$defs/word" }
+      }
+    }
+  }
+}

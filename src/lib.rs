@@ -1,5 +1,6 @@
 //! `caie`: the events of one journal. Reviewer verdicts (`LAND`/`FIX`) per order, joined by
-//! `cai report`, and the final outcome of each attempt as the factory reports it.
+//! `cai report`, the final outcome of each attempt as the factory reports it, and what quality
+//! gates say about pieces of any kind.
 //!
 //! Writers and readers of one journal meet at `<journal>.lock`, so several processes may share it.
 //!
@@ -21,8 +22,15 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+mod judged;
+mod media;
 mod outcome;
 
+pub use judged::{
+    Cause, CheckResult, Gate, GateCheck, JUDGED_VERSION, Judge, JudgeKind, JudgeModel, JudgedEvent,
+    Judgement, MadeBy, Part, Piece, Reason, counting_judged,
+};
+pub use media::{is_envelope, judged_in_media};
 pub use outcome::{Check, OUTCOME_VERSION, OldOutcome, OutcomeEvent, Review};
 
 /// A reviewer verdict: `LAND` (accepted) or `FIX` (needs another round).
@@ -328,6 +336,8 @@ pub fn append_verdict(path: &Path, event: &VerdictEvent) -> Result<Recorded> {
 pub enum Event {
     Verdict(VerdictEvent),
     Outcome(OutcomeEvent),
+    /// What a quality gate says about one piece.
+    Judged(Box<JudgedEvent>),
     /// A verdict from before the three ids: it names an order without slice or request.
     OldVerdict(VerdictEvent),
     /// An outcome from before the three ids.
@@ -354,7 +364,7 @@ pub struct BrokenLine {
     pub reason: String,
 }
 
-/// Whether [`append_verdict`] or [`record_outcome`] wrote a line.
+/// Whether [`append_verdict`], [`record_outcome`] or [`record_judged`] wrote a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recorded {
     Appended,
@@ -428,6 +438,36 @@ pub fn record_outcome(path: &Path, outcome: &OutcomeEvent, now: u64) -> Result<R
     })?;
     append_line(path, &line)?;
     Ok(Recorded::Appended)
+}
+
+/// Record what gates said, all of it or, when one line breaks a rule, nothing. `now` stamps a line
+/// that has no `ts`.
+///
+/// A gate may judge a piece again: the later line counts and the earlier one stays readable
+/// ([`counting_judged`]). A line that says what the last one about the same piece says already
+/// writes nothing, so handing in the same report twice does no harm.
+pub fn record_judged(path: &Path, lines: &[JudgedEvent], now: u64) -> Result<Vec<Recorded>> {
+    for judged in lines {
+        judged.validate()?;
+    }
+    let path = &resolve(path);
+    let _lock = lock_exclusive(path)?;
+    let (events, _) = read_events(path)?;
+    let mut text = Vec::new();
+    let mut recorded = Vec::with_capacity(lines.len());
+    for new in judged::not_yet_said(&events, lines, now) {
+        recorded.push(match new {
+            Some(judged) => {
+                text.push(serde_json::to_string(&judged)?);
+                Recorded::Appended
+            }
+            None => Recorded::AlreadyRecorded,
+        });
+    }
+    if !text.is_empty() {
+        append_line(path, &text.join("\n"))?;
+    }
+    Ok(recorded)
 }
 
 /// Whether two reports say the same: what the journal adds is left aside, and so is how an
@@ -515,7 +555,7 @@ pub fn load_verdicts(path: &Path) -> Result<Vec<VerdictEvent>> {
         match event {
             Event::Verdict(verdict) | Event::OldVerdict(verdict) => verdicts.push(verdict),
             Event::Broken(broken) => warn_broken(path, &broken),
-            Event::Outcome(_) | Event::OldOutcome(_) => {}
+            Event::Outcome(_) | Event::OldOutcome(_) | Event::Judged(_) => {}
         }
     }
     Ok(verdicts)
@@ -534,7 +574,7 @@ pub fn load_outcomes(path: &Path) -> Result<Vec<OutcomeEvent>> {
                 path.display(),
                 old.request_id.unwrap_or_default()
             ),
-            Event::Verdict(_) | Event::OldVerdict(_) => {}
+            Event::Verdict(_) | Event::OldVerdict(_) | Event::Judged(_) => {}
         }
     }
     Ok(outcomes)
@@ -606,6 +646,9 @@ fn parse_line(line: &str) -> Result<Event> {
             })
         }
         Some(kind) if kind == outcome::OUTCOME_EVENT => outcome::read_line(value),
+        Some(kind) if kind == judged::JUDGED_EVENT => {
+            Ok(Event::Judged(Box::new(JudgedEvent::from_value(value)?)))
+        }
         Some(kind) => bail!("unknown event kind {kind}"),
     }
 }
@@ -736,7 +779,7 @@ fn set_aside(path: &Path, journal: &File, keep: u64, unfinished: &[u8]) -> Resul
     Ok(())
 }
 
-/// Append one line and fsync; on failure the journal keeps its old length. The caller holds
+/// Append one line (or several, joined by newlines) and fsync; on failure the journal keeps its old length. The caller holds
 /// the exclusive lock.
 ///
 /// An unterminated last line is settled first: a torn write is set aside, a whole value is

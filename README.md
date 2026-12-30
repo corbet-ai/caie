@@ -5,8 +5,9 @@
 <!-- ccid:security:end -->
 
 Events: the events of the `cai` family, appended as JSON lines: reviewer
-verdicts (`LAND`/`FIX`) per order, joined by `cai report`, and the final outcome
-of each attempt as the factory reports it.
+verdicts (`LAND`/`FIX`) per order, joined by `cai report`, the final outcome
+of each attempt as the factory reports it, and what quality gates say about
+pieces of any kind.
 
 CI is declared in `.ci/ccid.toml` and rendered to `.forgejo/workflows/ci.yml`.
 Releases are declared in `.ci/release.toml` and cut on demand through `cidr` as a forge-only release (tag `caie-v<version>`, source archive `caie-<version>-src.tar.gz`, no external registry).
@@ -56,10 +57,48 @@ a red check. The shape is `schemas/outcome-event.schema.json`.
 or superseded); absent or `false` leaves it open. A landing closes its slice by
 itself, so `slice_closed: false` beside `landed_commit` is refused.
 
+### What a quality gate says
+
+Every family has its own quality gate, and all of them hand in the same line, so
+that one reader can tell which model makes which kind of piece well. The gate
+judges; this crate records and never judges.
+
+```json
+{"event": "judged", "version": 1,
+ "gate": {"name": "example-web/pagegate", "commit": "<full commit id of the gate>"},
+ "judge": "code",
+ "piece": {"place": "example-web/pagegate", "type": "page/landing", "digest": "sha256:<hex>"},
+ "result": "failed",
+ "reasons": [{"code": "contrast", "cause": "model", "check": "contrast"}],
+ "checks": [{"id": "contrast", "result": "failed"}, {"id": "motion", "result": "unproven"}],
+ "request_id": "<as sent to cai>"}
+```
+
+| Field | Meaning |
+|---|---|
+| `judge` | `"code"`, `"person"`, or `{"maker", "model"}`. A check may name its own |
+| `piece.place`, `piece.type` | whose words, and the word: the family's own name for the kind of piece. No list of them is kept here |
+| `piece.digest` | `sha256:` and the hash of the file; of a folder, the hash of its sorted `sha256sum` lines |
+| `result` | `passed`, `failed` (the maker's fault) or `void` (says nothing about the maker) |
+| `reasons` | each with a `cause`: `model` (the maker), `ours` (the order, the gate, our own code), `stop` (rights or safety, goes to a person) |
+| `checks` | `passed`, `failed` or `unproven`. Unproven is never a failure; if the gate cannot do without that check, the line is `void` |
+| `request_id`, `made_by` | who made it: the request where `cai` was asked, else maker, model or session as far as they are known. Never a guess |
+| `parts` | what the verdict rests on and only the gate knows, such as the design a page was held against, each with its commit |
+| `target` | what it was judged for, where the same bytes can pass for one use and fail for another |
+
+`failed` needs a reason with cause `model`, `void` one with another cause, and
+`passed` has none: a fault of the order that counted against a model would spoil
+every comparison. The shape is `schemas/judged-event.schema.json`.
+
+The media family's own events need no rewriting: `judged_in_media` reads
+`cgs.round.judged` with the two events around it and gives the same line. Its
+`from_event` names the event. Only such a line may lack the gate's commit, or
+the digest of a piece whose bytes nobody kept (then `piece.id` names it).
+
 ## Output
 
 One JSON line per event appended to a file and fsynced (`append_verdict`,
-`record_outcome`). Writers take an exclusive lock
+`record_outcome`, `record_judged`). Writers take an exclusive lock
 on `<file>.lock` and readers a shared one, so several processes may share one
 file.
 
@@ -96,13 +135,18 @@ outcomes and verdicts are in two files, join the events and call
 `mark_disagreements`. Nothing between two messages refuses a landing; a report
 that contradicts itself is refused.
 
+A gate may judge a piece again (`record_judged`). Of all lines of one gate about
+one digest and one `target` the last counts (`counting_judged`): a gate that finds
+itself at fault says so with a later line. A line that repeats what the last one
+says writes nothing; `ts` is not compared.
+
 ## Reading
 
 No line fails a whole read. `load_events` returns each line as one of:
 
 | Event | Line |
 |---|---|
-| `Verdict`, `Outcome` | current form |
+| `Verdict`, `Outcome`, `Judged` | current form |
 | `OldVerdict` | names an order without `slice_id` or `request_id` |
 | `OldOutcome` | lacks one of the three ids and meets every other rule; carries the whole line |
 | `Broken` | cannot be read: its number (from 1) and the reason |
@@ -117,9 +161,13 @@ either: it is kept, and new lines follow it.
     caie verdict [<order-id>] LAND|FIX --by <login>@<forge host> --events FILE
                  [--slice-id S] [--request-id R] [--base ID --tip ID --maker M --session-id S]
     caie outcome --events FILE [--from REPORT]
+    caie judged --events FILE [--from PATH]
     caie list --events FILE [--json] [--bound]
 
-`outcome` reads the factory's report from a file or standard input. `list`
+`outcome` reads the factory's report from a file or standard input. `judged`
+reads what gates wrote: a file with one or more JSON values, a folder of `.json`
+files (an outbox of the media family, too) or standard input. What it cannot
+read is named, the rest is recorded, and the exit status is 1. `list`
 prints one tab-separated line per event, or with `--json` an array in which each
 verdict also carries `bound`; `--bound` lists only verdicts bound to a commit.
 Exit status: 0 done, 1 refused or failed, 2 wrong arguments.
@@ -139,8 +187,8 @@ the file locks of the Rust standard library, `clap` for the command line (featur
 
 ## Fixtures
 
-`examples/` (checked against `schemas/` and the reader by `tests/examples.rs`),
-the round-trip unit test in `src/lib.rs`, and `tests/`.
+`examples/` (checked against `schemas/` and the reader by `tests/examples.rs` and
+`tests/judged.rs`), the round-trip unit test in `src/lib.rs`, and `tests/`.
 
 ## State
 

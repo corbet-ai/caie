@@ -6,12 +6,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use caie::{
-    Event, OutcomeEvent, Recorded, VerdictEvent, append_verdict, load_events, record_outcome,
+    Cause, Event, JudgedEvent, Judgement, OutcomeEvent, Recorded, VerdictEvent, append_verdict,
+    is_envelope, judged_in_media, load_events, record_judged, record_outcome,
 };
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 
-/// Reviewer verdicts and attempt outcomes of one events journal.
+/// Reviewer verdicts, attempt outcomes and the judgements of quality gates, in one journal.
 #[derive(Parser)]
 #[command(name = "caie", version)]
 struct Cli {
@@ -60,6 +61,19 @@ enum Command {
         events: PathBuf,
         /// The report; standard input when absent or "-"
         #[arg(long, value_name = "FILE")]
+        from: Option<PathBuf>,
+    },
+    /// Record what quality gates say about pieces of work
+    ///
+    /// A gate writes one JSON object per piece (schemas/judged-event.schema.json). Events of the
+    /// media family (cgs.round.judged and the two around it) are taken as they are. What is
+    /// already recorded writes nothing.
+    Judged {
+        #[arg(long, value_name = "FILE")]
+        events: PathBuf,
+        /// A file with one or more JSON values, or a folder of .json files; standard input when
+        /// absent or "-"
+        #[arg(long, value_name = "PATH")]
         from: Option<PathBuf>,
     },
     /// List the events of a journal
@@ -137,6 +151,32 @@ fn main() -> Result<()> {
             };
             writeln!(out, "outcome of request {} {done}", report.request_id)?;
         }
+        Command::Judged { events, from } => {
+            let mut lines = Vec::new();
+            let mut unread = 0;
+            let (theirs, ours): (Vec<Value>, Vec<Value>) =
+                values(from.as_deref())?.into_iter().partition(is_envelope);
+            let read = ours.into_iter().map(JudgedEvent::from_value);
+            for judged in read.chain(judged_in_media(&theirs)) {
+                match judged {
+                    Ok(judged) => lines.push(judged),
+                    Err(why) => {
+                        unread += 1;
+                        eprintln!("not recorded: {why:#}");
+                    }
+                }
+            }
+            let done = record_judged(&events, &lines, now()?)?;
+            let new = done.iter().filter(|d| **d == Recorded::Appended).count();
+            writeln!(
+                out,
+                "judged: {new} recorded, {} already recorded",
+                done.len() - new
+            )?;
+            if unread > 0 {
+                bail!("{unread} could not be read and are not recorded");
+            }
+        }
         Command::List {
             events,
             json,
@@ -181,6 +221,37 @@ fn read_report(from: Option<&Path>) -> Result<String> {
     }
 }
 
+/// Every JSON value in a file, in the .json files of a folder, or on standard input. A file holds
+/// one value, a list of them, or one after the other.
+fn values(from: Option<&Path>) -> Result<Vec<Value>> {
+    let mut files = Vec::new();
+    match from {
+        Some(dir) if dir.is_dir() => {
+            for entry in
+                std::fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))?
+            {
+                let path = entry?.path();
+                if path.extension().is_some_and(|ext| ext == "json") {
+                    files.push(path);
+                }
+            }
+            // Named by time in an outbox, so this is the order they were written in.
+            files.sort();
+        }
+        _ => files.push(from.unwrap_or(Path::new("-")).to_owned()),
+    }
+    let mut out = Vec::new();
+    for file in files {
+        for value in serde_json::Deserializer::from_str(&read_report(Some(&file))?).into_iter() {
+            match value.with_context(|| format!("{} is not JSON", file.display()))? {
+                Value::Array(list) => out.extend(list),
+                value => out.push(value),
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn commits(verdict: &VerdictEvent) -> String {
     match (&verdict.base, &verdict.tip) {
         (Some(base), Some(tip)) if verdict.is_bound() => format!("{base}..{tip}"),
@@ -197,6 +268,7 @@ fn row(event: &Event) -> Result<Value> {
             row
         }
         Event::Outcome(outcome) => serde_json::to_value(outcome)?,
+        Event::Judged(judged) => serde_json::to_value(judged)?,
         Event::OldOutcome(old) => {
             let mut row = Value::Object(old.fields.clone());
             row["old_form"] = true.into();
@@ -232,6 +304,31 @@ fn line(event: &Event) -> String {
             if o.disagreement {
                 cells.push("verdicts disagree".to_owned());
             }
+            cells
+        }
+        Event::Judged(j) => {
+            let mut cells = vec![
+                "judged".to_owned(),
+                j.ts.map(|ts| ts.to_string()).unwrap_or_default(),
+                j.gate.name.clone(),
+                format!("{}:{}", j.piece.place, j.piece.kind),
+                id(j.piece.digest.as_deref().or(j.piece.id.as_deref())),
+                id(j.request_id.as_deref()),
+                match j.result {
+                    Judgement::Passed => "passed",
+                    Judgement::Failed => "failed",
+                    Judgement::Void => "void",
+                }
+                .to_owned(),
+            ];
+            cells.extend(j.reasons.iter().map(|reason| {
+                let cause = match reason.cause {
+                    Cause::Model => "model",
+                    Cause::Ours => "ours",
+                    Cause::Stop => "stop",
+                };
+                format!("{} ({cause})", reason.code)
+            }));
             cells
         }
         Event::OldOutcome(o) => vec![

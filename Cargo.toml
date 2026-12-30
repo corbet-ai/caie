@@ -1,10 +1,10 @@
 [package]
 name = "caie"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "LGPL-3.0-only WITH LGPL-3.0-linking-exception"
 repository = "https://git.corbet.ch/corbet-ai/caie.git"
-description = "Events: reviewer verdicts and attempt outcomes"
+description = "Events: reviewer verdicts, attempt outcomes and the judgements of quality gates"
 publish = false
 
 [features]
