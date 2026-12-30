@@ -22,10 +22,12 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+mod intake;
 mod judged;
 mod media;
 mod outcome;
 
+pub use intake::{Taken, read_text, take_judged};
 pub use judged::{
     Cause, CheckResult, Gate, GateCheck, JUDGED_VERSION, Judge, JudgeKind, JudgeModel, JudgedEvent,
     Judgement, MadeBy, Part, Piece, Reason, counting_judged,

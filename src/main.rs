@@ -1,13 +1,13 @@
 //! `caie`: write and read an events journal.
 
-use std::io::{Read, Write, stdin, stdout};
-use std::path::{Path, PathBuf};
+use std::io::{Write, stdout};
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use caie::{
-    Cause, Event, JudgedEvent, Judgement, OutcomeEvent, Recorded, VerdictEvent, append_verdict,
-    is_envelope, judged_in_media, load_events, record_judged, record_outcome,
+    Cause, Event, Judgement, OutcomeEvent, Recorded, VerdictEvent, append_verdict, load_events,
+    read_text, record_outcome, take_judged,
 };
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
@@ -144,7 +144,7 @@ fn main() -> Result<()> {
             )?;
         }
         Command::Outcome { events, from } => {
-            let report = OutcomeEvent::from_report(&read_report(from.as_deref())?)?;
+            let report = OutcomeEvent::from_report(&read_text(from.as_deref())?)?;
             let done = match record_outcome(&events, &report, now()?)? {
                 Recorded::Appended => "recorded",
                 Recorded::AlreadyRecorded => "already recorded",
@@ -152,29 +152,20 @@ fn main() -> Result<()> {
             writeln!(out, "outcome of request {} {done}", report.request_id)?;
         }
         Command::Judged { events, from } => {
-            let mut lines = Vec::new();
-            let mut unread = 0;
-            let (theirs, ours): (Vec<Value>, Vec<Value>) =
-                values(from.as_deref())?.into_iter().partition(is_envelope);
-            let read = ours.into_iter().map(JudgedEvent::from_value);
-            for judged in read.chain(judged_in_media(&theirs)) {
-                match judged {
-                    Ok(judged) => lines.push(judged),
-                    Err(why) => {
-                        unread += 1;
-                        eprintln!("not recorded: {why:#}");
-                    }
-                }
+            let taken = take_judged(&events, from.as_deref(), now()?)?;
+            for why in &taken.refused {
+                eprintln!("not recorded: {why}");
             }
-            let done = record_judged(&events, &lines, now()?)?;
-            let new = done.iter().filter(|d| **d == Recorded::Appended).count();
             writeln!(
                 out,
-                "judged: {new} recorded, {} already recorded",
-                done.len() - new
+                "judged: {} recorded, {} already recorded",
+                taken.recorded, taken.already
             )?;
-            if unread > 0 {
-                bail!("{unread} could not be read and are not recorded");
+            if !taken.refused.is_empty() {
+                bail!(
+                    "{} could not be read and are not recorded",
+                    taken.refused.len()
+                );
             }
         }
         Command::List {
@@ -204,52 +195,6 @@ fn now() -> Result<u64> {
         .duration_since(UNIX_EPOCH)
         .context("the clock is before 1970")?;
     Ok(since.as_secs())
-}
-
-fn read_report(from: Option<&Path>) -> Result<String> {
-    match from {
-        Some(path) if path != Path::new("-") => {
-            std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))
-        }
-        _ => {
-            let mut text = String::new();
-            stdin()
-                .read_to_string(&mut text)
-                .context("cannot read standard input")?;
-            Ok(text)
-        }
-    }
-}
-
-/// Every JSON value in a file, in the .json files of a folder, or on standard input. A file holds
-/// one value, a list of them, or one after the other.
-fn values(from: Option<&Path>) -> Result<Vec<Value>> {
-    let mut files = Vec::new();
-    match from {
-        Some(dir) if dir.is_dir() => {
-            for entry in
-                std::fs::read_dir(dir).with_context(|| format!("cannot read {}", dir.display()))?
-            {
-                let path = entry?.path();
-                if path.extension().is_some_and(|ext| ext == "json") {
-                    files.push(path);
-                }
-            }
-            // Named by time in an outbox, so this is the order they were written in.
-            files.sort();
-        }
-        _ => files.push(from.unwrap_or(Path::new("-")).to_owned()),
-    }
-    let mut out = Vec::new();
-    for file in files {
-        for value in serde_json::Deserializer::from_str(&read_report(Some(&file))?).into_iter() {
-            match value.with_context(|| format!("{} is not JSON", file.display()))? {
-                Value::Array(list) => out.extend(list),
-                value => out.push(value),
-            }
-        }
-    }
-    Ok(out)
 }
 
 fn commits(verdict: &VerdictEvent) -> String {

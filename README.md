@@ -98,7 +98,8 @@ the digest of a piece whose bytes nobody kept (then `piece.id` names it).
 ## Output
 
 One JSON line per event appended to a file and fsynced (`append_verdict`,
-`record_outcome`, `record_judged`). Writers take an exclusive lock
+`record_outcome`, `record_judged`; `take_judged` reads the judged lines of a
+file, a folder or standard input first). Writers take an exclusive lock
 on `<file>.lock` and readers a shared one, so several processes may share one
 file.
 
