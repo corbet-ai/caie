@@ -139,7 +139,9 @@ that contradicts itself is refused.
 A gate may judge a piece again (`record_judged`). Of all lines of one gate about
 one digest and one `target` the last counts (`counting_judged`): a gate that finds
 itself at fault says so with a later line. A line that repeats what the last one
-says writes nothing; `ts` is not compared.
+says writes nothing; `ts` is not compared. A line with a `ts` of its own also
+writes nothing when this very line stands anywhere in the journal: a gate may
+hand over its whole journal again, and nothing it has replaced since comes back.
 
 ## Reading
 

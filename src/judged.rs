@@ -349,28 +349,33 @@ fn check_digest(field: &str, digest: &str) -> Result<()> {
 
 /// The lines among `new` that `known` does not already say, each stamped `now` where it has no
 /// time of its own. `None` stands for a line that is already there: the last line about the same
-/// piece says the same.
+/// piece says the same, or an earlier one is this very line, its time included. A gate hands over
+/// its whole journal each time, and a verdict it has replaced since must not become the last word.
 pub(crate) fn not_yet_said(
     known: &[Event],
     new: &[JudgedEvent],
     now: u64,
 ) -> Vec<Option<JudgedEvent>> {
-    let mut last: HashMap<(&str, &str, Option<&str>), &JudgedEvent> = HashMap::new();
+    let mut said: HashMap<(&str, &str, Option<&str>), Vec<&JudgedEvent>> = HashMap::new();
     for event in known {
         if let Event::Judged(judged) = event {
-            last.insert(judged.about(), judged);
+            said.entry(judged.about()).or_default().push(judged);
         }
     }
     let mut out = Vec::with_capacity(new.len());
     for judged in new {
-        let again = last
-            .get(&judged.about())
-            .is_some_and(|known| known.says_the_same(judged));
+        let lines = said.entry(judged.about()).or_default();
+        // Without a time of its own a line cannot be told from the gate coming back to its first
+        // verdict, so only the last one is compared.
+        let again = lines.last().is_some_and(|last| last.says_the_same(judged))
+            || (judged.ts.is_some() && lines.contains(&judged));
         out.push((!again).then(|| JudgedEvent {
             ts: judged.ts.or(Some(now)),
             ..judged.clone()
         }));
-        last.insert(judged.about(), judged);
+        if !again {
+            lines.push(judged);
+        }
     }
     out
 }

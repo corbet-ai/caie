@@ -147,7 +147,11 @@ fn the_last_line_about_a_piece_counts_and_a_repeat_writes_nothing() {
         panic!("no judged line");
     };
     assert_eq!(stamped.ts, Some(77));
-    assert_eq!(write(std::slice::from_ref(&failed)), [Recorded::Appended]);
+    let taken_back = JudgedEvent {
+        ts: Some(99),
+        ..failed.clone()
+    };
+    assert_eq!(write(&[taken_back]), [Recorded::Appended]);
     assert_eq!(results(&path), [Judgement::Failed]);
     // Another target, another gate and another piece each stand for themselves.
     passed.target = Some("phone".into());
@@ -164,6 +168,38 @@ fn the_last_line_about_a_piece_counts_and_a_repeat_writes_nothing() {
         ]
     );
     assert_eq!(results(&path).len(), 4);
+}
+
+/// A gate keeps a journal of its own and hands all of it over whenever something is new.
+#[test]
+fn a_journal_handed_over_again_adds_nothing_and_an_old_part_of_it_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("events.jsonl");
+    let at = |ts, result: Judgement, like: &str| JudgedEvent {
+        ts: Some(ts),
+        result,
+        ..line(like)
+    };
+    let failed = at(1, Judgement::Failed, "valid");
+    let mut passed = at(2, Judgement::Passed, "valid");
+    passed.reasons.clear();
+    let again = at(3, Judgement::Failed, "valid");
+    let journal = [failed, passed.clone(), again];
+    assert_eq!(
+        record_judged(&path, &journal, 9).unwrap(),
+        [Recorded::Appended; 3]
+    );
+    let known = [Recorded::AlreadyRecorded; 3];
+    assert_eq!(record_judged(&path, &journal, 9).unwrap(), known);
+    assert_eq!(record_judged(&path, &journal[..2], 9).unwrap(), known[..2]);
+    assert_eq!(results(&path), [Judgement::Failed]);
+    // Without a time it may be new, and then it is the last word.
+    passed.ts = None;
+    assert_eq!(
+        record_judged(&path, &[passed], 9).unwrap(),
+        [Recorded::Appended]
+    );
+    assert_eq!(results(&path), [Judgement::Passed]);
 }
 
 #[test]
